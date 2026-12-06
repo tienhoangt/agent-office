@@ -104,6 +104,7 @@
       <span class="view active" aria-current="page" title="Sơ đồ phòng" data-i18n-title="AgentOffice.Nav.Map"><i aria-hidden="true">▦</i><span class="v-label" data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></span>
       <a class="view" href="/tasks.html" title="Bảng công việc" data-i18n-title="AgentOffice.Nav.Tasks"><i aria-hidden="true">☑</i><span class="v-label" data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
       <a class="view" href="/sources.html" title="Kết nối nguồn" data-i18n-title="AgentOffice.Nav.Sources"><i aria-hidden="true">⇄</i><span class="v-label" data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+      <a class="view" href="/settings.html" title="Thiết lập" data-i18n-title="AgentOffice.Nav.Settings"><i aria-hidden="true">⚙</i><span class="v-label" data-i18n="AgentOffice.Nav.Settings">Thiết lập</span></a>
     </nav>
     <nav class="chips" id="chips" aria-label="Lọc agent theo trạng thái" data-i18n-aria-label="AgentOffice.Header.FilterLabel"></nav>
     <div class="usage" id="usage">
@@ -112,11 +113,12 @@
       <div class="usage-bar"><i id="usage-bar"></i></div>
     </div>
     <button class="icon-btn" id="cost-refresh" title="Làm mới chi phí (chạy ccusage)" aria-label="Làm mới chi phí" data-i18n-title="AgentOffice.Header.CostRefreshTitle" data-i18n-aria-label="AgentOffice.Header.CostRefresh">↻</button>
-    <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
     <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
     <button class="btn primary" id="new-open" type="button" title="Mở một phiên Claude mới trong Windows Terminal" data-i18n-title="AgentOffice.Header.NewSessionTitle" data-i18n="AgentOffice.Header.NewSession">＋ Điều phối agent</button>
     <button class="icon-btn" id="toggle-right" title="Ẩn/hiện chi tiết" aria-label="Ẩn/hiện chi tiết" data-i18n-title="AgentOffice.Header.ToggleDetail" data-i18n-aria-label="AgentOffice.Header.ToggleDetail">◨</button>
   </header>
+
+  <div class="setup-banner" id="setup-banner" role="status" hidden><span data-i18n="AgentOffice.Setup.Banner.Text">Chưa setup xong: còn mục bắt buộc chưa đạt.</span> <a href="/settings.html#setup" data-i18n="AgentOffice.Setup.Banner.Link">Mở trang Thiết lập</a></div>
 
   <div class="layout" id="layout">
     <aside class="sidebar left">

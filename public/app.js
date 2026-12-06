@@ -1549,3 +1549,10 @@ function connect() {
   es.onerror = () => { conn.textContent = t('AgentOffice.Conn.Offline'); conn.className = 'conn off'; connected = false; scheduleRender(); };
 }
 connect();
+
+// "Setup not finished" banner: only from the doctor report the server already has in memory
+// (GET /setup/doctor?cached=1 runs no check), and only for a required check that fails.
+getJson('/setup/doctor?cached=1').then(r => {
+  const bad = r.report && r.report.checks.some(c => c.level === 'required' && c.status === 'fail' && !c.declined);
+  $('setup-banner').hidden = !bad;
+}, () => {});

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Settings.DocTitle">Thiết lập · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+<div class="set-app">
+  <header class="topbar set-top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" data-i18n="AgentOffice.Settings.Subtitle">Cấu hình văn phòng</div>
+      </div>
+    </div>
+    <nav class="chips set-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <a class="chip" href="/"><span aria-hidden="true">▦</span><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+      <a class="chip" href="/tasks.html"><span aria-hidden="true">☑</span><span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <a class="chip" href="/sources.html"><span aria-hidden="true">⇄</span><span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+      <span class="chip active" aria-current="page"><span aria-hidden="true">⚙</span><span data-i18n="AgentOffice.Nav.Settings">Thiết lập</span></span>
+    </nav>
+    <span class="set-spacer"></span>
+  </header>
+
+  <main class="set-main">
+    <nav class="card set-toc" aria-label="Các mục thiết lập" data-i18n-aria-label="AgentOffice.Settings.Sections">
+      <a href="#setup" data-i18n="AgentOffice.Settings.Section.Setup">Setup lần đầu</a>
+      <a href="#language" data-i18n="AgentOffice.Settings.Section.Language">Ngôn ngữ</a>
+      <a href="#notifications" data-i18n="AgentOffice.Settings.Section.Notify">Thông báo</a>
+      <a href="#appearance" data-i18n="AgentOffice.Settings.Section.Appearance">Giao diện</a>
+    </nav>
+
+    <div class="set-sections">
+      <section class="card set-card" id="setup" aria-labelledby="setup-title">
+        <div class="set-card-head">
+          <h2 id="setup-title" data-i18n="AgentOffice.Settings.Section.Setup">Setup lần đầu</h2>
+          <button class="btn set-skip-all" id="skip-all" type="button" data-i18n="AgentOffice.Setup.Nav.SkipAll">Bỏ qua, vào văn phòng</button>
+        </div>
+        <p class="muted small" data-i18n="AgentOffice.Setup.Wizard.Intro">Bảy bước để office chạy trên máy này. Bước nào cũng bỏ qua được và làm lại sau.</p>
+        <ol class="set-steps" id="steps"></ol>
+        <div class="set-step" id="step-body" aria-live="polite"></div>
+        <div class="set-note" id="step-note" role="status"></div>
+        <div class="set-nav">
+          <button class="btn" id="step-back" type="button" data-i18n="AgentOffice.Setup.Nav.Back">← Quay lại</button>
+          <button class="btn" id="step-skip" type="button" data-i18n="AgentOffice.Setup.Nav.SkipStep">Bỏ qua bước này</button>
+          <button class="btn primary" id="step-next" type="button" data-i18n="AgentOffice.Setup.Nav.Next">Tiếp →</button>
+        </div>
+      </section>
+
+      <section class="card set-card" id="language" aria-labelledby="language-title">
+        <h2 id="language-title" data-i18n="AgentOffice.Settings.Section.Language">Ngôn ngữ</h2>
+        <p class="muted small" data-i18n="AgentOffice.Settings.Language.Desc">Ngôn ngữ của nhãn trên mọi trang. Trình duyệt nhớ lựa chọn này.</p>
+        <label class="set-field"><span data-i18n="AgentOffice.Language.Picker">Ngôn ngữ nhãn</span>
+          <select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
+      </section>
+
+      <section class="card set-card" id="notifications" aria-labelledby="notify-title">
+        <h2 id="notify-title" data-i18n="AgentOffice.Settings.Section.Notify">Thông báo</h2>
+        <p class="muted small" data-i18n="AgentOffice.Notify.Title">Thông báo khi phiên chờ duyệt, hỏi, gặp lỗi hoặc xong việc</p>
+        <div class="set-row">
+          <span class="mono" id="notify-state">—</span>
+          <button class="btn" id="notify-btn" type="button" data-i18n="AgentOffice.Notify.Enable">Bật thông báo</button>
+        </div>
+      </section>
+
+      <section class="card set-card" id="appearance" aria-labelledby="appearance-title">
+        <h2 id="appearance-title" data-i18n="AgentOffice.Settings.Section.Appearance">Giao diện</h2>
+        <p class="muted small" data-i18n="AgentOffice.Settings.Appearance.Desc">Nhân vật, nội thất và chủ đề phòng nằm ở trang Giao diện.</p>
+        <a class="btn set-link" href="/appearance.html" data-i18n="AgentOffice.Settings.Appearance.Open">Mở trang Giao diện →</a>
+      </section>
+    </div>
+  </main>
+</div>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/settings.js"></script>
+</body>
+</html>
