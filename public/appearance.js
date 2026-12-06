@@ -1,7 +1,11 @@
-// Giao diện page, "Nhân vật" tab: the character sets (each a whole cast; upload, delete, pick the
+// Giao diện page. "Nhân vật" tab: the character sets (each a whole cast; upload, delete, pick the
 // one in use), then, within the set in use, the character of each subagent type and each provider
-// and the two pools unassigned agents are hashed into. Type names come from hooks, set and character names from folder names and
-// manifest.json files, so every such string is set through textContent or createElement only.
+// and the two pools unassigned agents are hashed into. "Văn phòng" tab: theme preset, colour
+// overrides, floor pattern, the furniture and emote packs (each chosen whole; a slot a pack lacks
+// keeps the built-in picture) and a small preview room. "Phòng ban" tab: name and colour of the hall
+// and the six departments. Type names come from hooks, set, pack and character names from folder
+// names and manifest.json files, room names from the user, so every such string is set through
+// textContent or createElement only.
 'use strict';
 
 applyI18n(); // static page text first: everything below may overwrite parts of it
@@ -17,6 +21,7 @@ const $ = id => document.getElementById(id);
 
 let config = null;      // GET /appearance/config: { rev, config, types }
 let sets = [];          // character sets of GET /appearance/packs
+let allPacks = [];      // every entry of GET /appearance/packs (furniture and emote packs too)
 let loadedRev = null;
 let liveTypes = [];     // subagent types present in the last snapshot
 let busy = false;
@@ -58,10 +63,14 @@ async function load() {
   try {
     const [c, p] = await Promise.all([getJson('/appearance/config'), getJson('/appearance/packs')]);
     config = c;
-    sets = (p.packs || []).filter(e => e && e.kind === 'characters' && typeof e.id === 'string' && Array.isArray(e.characters));
+    allPacks = (p.packs || []).filter(e => e && typeof e.kind === 'string' && typeof e.id === 'string');
+    sets = allPacks.filter(e => e.kind === 'characters' && Array.isArray(e.characters));
     loadedRev = c.rev;
     setNote('');
+    applyOfficeTheme(c.config.theme);
     render();
+    renderOffice();
+    renderRooms();
   } catch (e) {
     setNote(t('AgentOffice.Appearance.Failed', { error: e.message }));
   }
@@ -87,17 +96,21 @@ function thumb(id) {
   return img;
 }
 
+// Saves one change, then reloads; true when the server took it.
 async function act(url, body) {
-  if (busy) return;
+  if (busy) return false;
   busy = true;
   setNote(t('AgentOffice.Appearance.Saving'));
   try {
     await postJson(url, body);
     setNote(t('AgentOffice.Appearance.Saved'));
     await load();
+    return true;
   } catch (e) {
     setNote(t('AgentOffice.Appearance.Failed', { error: e.message }));
     render(); // put the controls back to the saved values
+    renderOffice();
+    return false;
   } finally {
     busy = false;
   }
@@ -389,6 +402,332 @@ $('ap-reset').addEventListener('click', () => {
   if (confirm(t('AgentOffice.Appearance.ResetConfirm'))) act('/appearance/characters/reset', {});
 });
 
+// ---------- tabs ----------
+const TABS = ['characters', 'office', 'rooms'];
+function showTab(name) {
+  for (const b of document.querySelectorAll('.ap-tabs [data-tab]')) {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  for (const tab of TABS) $(`tab-${tab}`).hidden = tab !== name;
+}
+for (const b of document.querySelectorAll('.ap-tabs [data-tab]')) {
+  b.addEventListener('click', () => { showTab(b.dataset.tab); history.replaceState(null, '', `#${b.dataset.tab}`); });
+}
+showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'characters');
+
+// ---------- "Văn phòng" tab ----------
+const PRESET_KEYS = { default: 'AgentOffice.Appearance.Office.Preset.Default', light: 'AgentOffice.Appearance.Office.Preset.Light',
+  night: 'AgentOffice.Appearance.Office.Preset.Night' };
+const FLOOR_KEYS = { plain: 'AgentOffice.Appearance.Office.Floor.Plain', tile: 'AgentOffice.Appearance.Office.Floor.Tile',
+  wood: 'AgentOffice.Appearance.Office.Floor.Wood', check: 'AgentOffice.Appearance.Office.Floor.Check' };
+const VAR_KEYS = { '--bg': 'AgentOffice.Appearance.Office.Var.Bg', '--low': 'AgentOffice.Appearance.Office.Var.Low',
+  '--surface': 'AgentOffice.Appearance.Office.Var.Surface', '--high': 'AgentOffice.Appearance.Office.Var.High',
+  '--primary': 'AgentOffice.Appearance.Office.Var.Primary', '--primary-box': 'AgentOffice.Appearance.Office.Var.PrimaryBox',
+  '--floor': 'AgentOffice.Appearance.Office.Var.Floor', '--wall': 'AgentOffice.Appearance.Office.Var.Wall',
+  '--line': 'AgentOffice.Appearance.Office.Var.Line' };
+const PACK_KINDS = {
+  furniture: { title: 'AgentOffice.Appearance.Pack.Furniture.Title', note: 'AgentOffice.Appearance.Pack.Furniture.Note', slots: OFFICE_FURNITURE_SLOTS },
+  emotes: { title: 'AgentOffice.Appearance.Pack.Emotes.Title', note: 'AgentOffice.Appearance.Pack.Emotes.Note', slots: OFFICE_EMOTES },
+};
+const HEX = /^#[0-9a-f]{6}$/i;
+const packStaged = { furniture: new Map(), emotes: new Map() }; // kind -> slot -> { file, url }
+const packName = { furniture: '', emotes: '' };                  // the pack name typed, kept across redraws
+const packNote = { furniture: '', emotes: '' };
+
+const themeOf = () => config.config.theme;
+// URLs (slot -> versioned URL) of the pack the theme names for kind, or null (built-in look).
+function packUrls(kind) {
+  const id = themeOf()[kind];
+  const e = id && allPacks.find(p => p.kind === kind && p.id === id && p.valid);
+  return e && e.urls && typeof e.urls === 'object' ? e.urls : null;
+}
+// The colour a variable has now on this page (the preset's, or the override), as #rrggbb.
+function currentHex(name) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return HEX.test(v) ? v.toLowerCase() : name === '--wall' ? '#4f4842' : '#000000';
+}
+function optionsOf(sel, table, value) {
+  sel.replaceChildren(...Object.entries(table).map(([v, key]) => new Option(t(key), v)));
+  sel.value = value;
+}
+const button = (text, cls = 'btn') => { const b = el('button', cls, text); b.type = 'button'; return b; };
+
+function renderTheme() {
+  const theme = themeOf();
+  optionsOf($('ap-preset'), PRESET_KEYS, theme.preset);
+  optionsOf($('ap-floor'), FLOOR_KEYS, theme.floor);
+  const vars = theme.vars || {};
+  $('ap-colors').replaceChildren(...Object.entries(VAR_KEYS).map(([name, key]) => {
+    const set = own(vars, name) && HEX.test(vars[name]);
+    const row = el('div', `ap-color${set ? ' set' : ''}`);
+    const input = el('input');
+    input.type = 'color';
+    input.value = set ? vars[name].toLowerCase() : currentHex(name);
+    input.setAttribute('aria-label', t(key));
+    input.addEventListener('change', () => act('/appearance/theme', { vars: { ...vars, [name]: input.value } }));
+    const clear = button(t('AgentOffice.Appearance.Default'), 'btn ap-mini');
+    clear.disabled = !set;
+    clear.addEventListener('click', () => {
+      const next = { ...vars };
+      delete next[name];
+      act('/appearance/theme', { vars: next });
+    });
+    row.append(input, el('span', 'ap-color-name', t(key)), clear);
+    return row;
+  }));
+}
+$('ap-preset').addEventListener('change', e => act('/appearance/theme', { preset: e.target.value }));
+$('ap-floor').addEventListener('change', e => act('/appearance/theme', { floor: e.target.value }));
+
+// The preview room: the theme (this page wears it too), the floor, department 1's colour and name,
+// every furniture slot and some emotes of the packs in use.
+function renderPreview() {
+  const box = $('ap-preview');
+  const looks = { rooms: config.config.rooms };
+  applyOfficeFloor(box, themeOf());
+  const room = el('div', 'room dept taken ap-preview-room');
+  room.style.setProperty('--room', officeRoomColor(looks, 'dept0'));
+  const head = el('div', 'room-head');
+  head.append(el('span', 'room-title', officeRoomName(looks, 'dept0')));
+  const items = el('div', 'ap-preview-items');
+  const furniture = packUrls('furniture');
+  for (const slot of OFFICE_FURNITURE_SLOTS) {
+    const [, , w, h] = OFFICE_VIEWBOX[slot].split(' ').map(Number);
+    const item = el('div', `sym ap-preview-item${slot === 'desk-dev-active' ? ' desk on' : ''}`);
+    item.style.width = `${Math.round(w * 1.3)}px`;
+    item.style.height = `${Math.round(h * 1.3)}px`;
+    item.title = slot;
+    item.append(officeFurnitureNode(slot, furniture));
+    items.append(item);
+  }
+  const emotes = el('div', 'ap-preview-emotes');
+  const emoteUrls = packUrls('emotes');
+  for (const name of ['dots1', 'idea', 'star', 'sleeps', 'cloud', 'exclamation']) {
+    const img = el('img');
+    img.alt = '';
+    img.title = name;
+    img.src = officeEmoteUrl(name, emoteUrls);
+    emotes.append(img);
+  }
+  room.append(head, items, emotes);
+  box.replaceChildren(room);
+}
+
+// What a slot shows: the picked or saved PNG, else the built-in picture.
+function slotPicture(kind, slot, url) {
+  if (url) { const img = el('img'); img.alt = ''; img.src = url; return img; }
+  if (kind === 'furniture') return officeFurnitureNode(slot, null);
+  const img = el('img');
+  img.alt = '';
+  img.src = officeEmoteUrl(slot, null);
+  return img;
+}
+
+// One card per kind: the pack in use, the user packs (add to, delete), and the upload by slot.
+function renderPackCard(kind) {
+  const spec = PACK_KINDS[kind];
+  const cur = themeOf()[kind];
+  const packs = allPacks.filter(p => p.kind === kind && !p.builtin);
+  const head = el('div', 'section-head');
+  head.append(el('span', '', t(spec.title)));
+
+  const sel = el('select');
+  sel.append(new Option(t('AgentOffice.Appearance.Pack.Builtin'), ''));
+  for (const p of packs.filter(x => x.valid)) sel.append(new Option(p.id, p.id));
+  if (cur && !packs.some(p => p.id === cur && p.valid)) sel.append(new Option(t('AgentOffice.Appearance.Missing', { id: cur }), cur));
+  sel.value = cur || '';
+  sel.addEventListener('change', () => act('/appearance/theme', { [kind]: sel.value || null }));
+  const field = el('label', 'ap-field');
+  field.append(el('span', '', t('AgentOffice.Appearance.Pack.InUse')), sel);
+
+  const list = el('div', 'ap-packs');
+  for (const p of packs) {
+    const row = el('div', `ap-pack${p.id === cur ? ' active' : ''}${p.valid ? '' : ' bad'}`);
+    const urls = p.urls && typeof p.urls === 'object' ? p.urls : {};
+    const has = spec.slots.filter(s => typeof urls[s] === 'string');
+    const strip = el('div', 'ap-pack-strip');
+    for (const s of has) { const img = el('img'); img.alt = ''; img.title = s; img.src = urls[s]; strip.append(img); }
+    const add = button(t('AgentOffice.Appearance.Set.AddTo'));
+    add.hidden = p.reason === 'name';
+    add.addEventListener('click', () => { packName[kind] = p.id; renderPackCard(kind); });
+    const del = button(t('AgentOffice.Appearance.Set.Delete'), 'btn danger');
+    del.setAttribute('aria-label', t('AgentOffice.Appearance.Pack.Delete', { id: p.id }));
+    del.addEventListener('click', () => {
+      if (confirm(t('AgentOffice.Appearance.Set.DeleteConfirm', { id: p.id }))) act('/appearance/assets/delete', { kind, pack: p.id });
+    });
+    const actions = el('div', 'ap-set-actions');
+    actions.append(add, del);
+    row.append(el('span', 'ap-set-name', p.id), el('span', 'muted small', p.valid
+      ? t('AgentOffice.Appearance.Pack.Count', { n: has.length, total: spec.slots.length })
+      : t('AgentOffice.Appearance.Set.Invalid', { reason: reasonText(p.reason) })), strip, actions);
+    list.append(row);
+  }
+
+  const upHead = el('div', 'section-head');
+  upHead.append(el('span', '', t('AgentOffice.Appearance.Pack.UploadTitle')));
+  const nameField = el('label', 'ap-field');
+  const name = el('input');
+  name.type = 'text';
+  name.maxLength = 40;
+  name.autocomplete = 'off';
+  name.spellcheck = false;
+  name.placeholder = t('AgentOffice.Appearance.Upload.SetNamePlaceholder');
+  name.value = packName[kind];
+  name.addEventListener('input', () => { packName[kind] = name.value; });
+  nameField.append(el('span', '', t('AgentOffice.Appearance.Upload.SetName')), name);
+  const grid = el('div', 'ap-up-grid');
+  const staged = packStaged[kind];
+  for (const slot of spec.slots) {
+    const pick = staged.get(slot);
+    const cell = el('label', `ap-up-cell ap-slot${pick ? ' picked' : ''}`);
+    cell.title = t('AgentOffice.Appearance.Pack.Pick', { slot });
+    const pic = el('div', 'ap-slot-pic');
+    pic.append(slotPicture(kind, slot, pick ? pick.url : null));
+    const input = el('input');
+    input.type = 'file';
+    input.accept = 'image/png';
+    input.hidden = true;
+    input.setAttribute('aria-label', t('AgentOffice.Appearance.Pack.Pick', { slot }));
+    input.addEventListener('change', () => { const f = input.files && input.files[0]; if (f) stagePackFile(kind, slot, f); });
+    cell.append(pic, el('span', 'mono small', slot), input);
+    grid.append(cell);
+  }
+  const save = button(t('AgentOffice.Appearance.Upload.Save'), 'btn primary');
+  save.disabled = uploading;
+  save.addEventListener('click', () => savePack(kind));
+  const clear = button(t('AgentOffice.Appearance.Upload.Clear'));
+  clear.addEventListener('click', () => { clearPack(kind); packNote[kind] = ''; renderPackCard(kind); });
+  const row = el('div', 'ap-up-row');
+  const note = el('span', 'muted small', packNote[kind] || (staged.size ? t('AgentOffice.Appearance.Pack.Picked', { n: staged.size }) : ''));
+  note.setAttribute('aria-live', 'polite');
+  row.append(save, clear, note);
+  $(`ap-pack-${kind}`).replaceChildren(head, el('p', 'muted small', t(spec.note)), field, list, upHead,
+    el('p', 'muted small', t('AgentOffice.Appearance.Pack.UploadNote')), nameField, grid, row);
+}
+
+function stagePackFile(kind, slot, file) {
+  if (file.size > PNG_MAX_BYTES) { packNote[kind] = t('AgentOffice.Appearance.Upload.Skipped', { n: 1, files: [`${file.name} (> 512 KB)`] }); renderPackCard(kind); return; }
+  const staged = packStaged[kind];
+  if (staged.has(slot)) URL.revokeObjectURL(staged.get(slot).url);
+  staged.set(slot, { file, url: URL.createObjectURL(file) });
+  packNote[kind] = '';
+  renderPackCard(kind);
+}
+function clearPack(kind) {
+  for (const v of packStaged[kind].values()) URL.revokeObjectURL(v.url);
+  packStaged[kind].clear();
+}
+
+// Same path as a character set: one request per PNG into a staging folder, then a commit that keeps
+// the slots the pack already has and were not sent again.
+async function savePack(kind) {
+  if (busy || uploading) return;
+  const pack = packName[kind].trim();
+  const setNoteOf = text => { packNote[kind] = text; renderPackCard(kind); };
+  if (!packNameOk(pack)) { setNoteOf(t('AgentOffice.Appearance.Upload.BadSetName')); return; }
+  const jobs = [...packStaged[kind]].map(([slot, v]) => ({ file: `${slot}.png`, blob: v.file }));
+  if (!jobs.length) { setNoteOf(t('AgentOffice.Appearance.Upload.Empty')); return; }
+  uploading = busy = true;
+  const id = uploadId();
+  try {
+    for (let i = 0; i < jobs.length; i++) {
+      setNoteOf(t('AgentOffice.Appearance.Upload.Sending', { i: i + 1, n: jobs.length }));
+      await postJson('/appearance/assets/upload', { kind, pack, uploadId: id, file: jobs[i].file, data: await base64Of(jobs[i].blob) });
+    }
+    setNoteOf(t('AgentOffice.Appearance.Upload.Committing'));
+    await postJson('/appearance/assets/commit', { kind, pack, uploadId: id, replace: false });
+    clearPack(kind);
+    packNote[kind] = t('AgentOffice.Appearance.Upload.Done', { set: pack });
+  } catch (e) {
+    packNote[kind] = t('AgentOffice.Appearance.Failed', { error: e.message });
+  } finally {
+    uploading = busy = false;
+    await load();
+    renderPackCard(kind);
+  }
+}
+
+function renderOffice() {
+  if (!config) return;
+  renderTheme();
+  renderPreview();
+  renderPackCard('furniture');
+  renderPackCard('emotes');
+}
+
+// The furniture symbols live in the map page: copied from it once, for the previews (our own page,
+// parsed inert; only its symbol sheet is taken).
+async function loadSymbols() {
+  try {
+    const r = await fetch('/', { cache: 'no-store' });
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const sheet = doc.querySelector('body > svg > defs');
+    if (!sheet || !sheet.querySelector('symbol')) return;
+    document.body.prepend(document.importNode(sheet.parentNode, true));
+  } catch { /* the previews show pack images only */ }
+}
+
+// ---------- "Phòng ban" tab ----------
+// Edits stay in the table until saved; a reload from another tab does not wipe them.
+let roomsDirty = false;
+const roomDraft = {}; // room key -> { name, color|null }
+function renderRooms() {
+  if (!config || roomsDirty) return;
+  const rooms = config.config.rooms;
+  $('ap-rooms').replaceChildren(...OFFICE_ROOM_KEYS.map(key => {
+    const saved = own(rooms, key) ? rooms[key] : {};
+    const draft = { name: typeof saved.name === 'string' ? saved.name : '', color: typeof saved.color === 'string' && HEX.test(saved.color) ? saved.color : null };
+    roomDraft[key] = draft;
+    const fallback = officeRoomName(null, key);
+    const builtin = OFFICE_ROOM_COLORS[key].toLowerCase();
+    const tr = el('tr');
+    const name = el('input');
+    name.type = 'text';
+    name.maxLength = 30;
+    name.placeholder = fallback;
+    name.value = draft.name;
+    name.setAttribute('aria-label', t('AgentOffice.Appearance.Rooms.NameLabel', { room: fallback }));
+    name.addEventListener('input', () => { draft.name = name.value; roomsDirty = true; });
+    const swatch = el('span', 'ap-swatch');
+    const color = el('input');
+    color.type = 'color';
+    color.setAttribute('aria-label', t('AgentOffice.Appearance.Rooms.ColorLabel', { room: fallback }));
+    const show = () => { color.value = draft.color || builtin; swatch.style.background = draft.color || builtin; reset.disabled = !draft.color; };
+    color.addEventListener('input', () => { draft.color = color.value.toLowerCase(); roomsDirty = true; show(); });
+    const reset = button(t('AgentOffice.Appearance.Default'), 'btn ap-mini');
+    reset.addEventListener('click', () => { draft.color = null; roomsDirty = true; show(); });
+    show();
+    const pick = el('div', 'ap-pick');
+    pick.append(swatch, color, reset);
+    const tdName = el('td');
+    tdName.append(name);
+    const tdColor = el('td');
+    tdColor.append(pick);
+    tr.append(el('td', 'mono', fallback), tdName, tdColor);
+    return tr;
+  }));
+}
+async function saveRooms(rooms) {
+  const dirty = roomsDirty;
+  roomsDirty = false; // the reload after the save redraws the table
+  if (!(await act('/appearance/rooms', { rooms }))) roomsDirty = dirty;
+}
+$('ap-rooms-save').addEventListener('click', () => {
+  const rooms = {};
+  for (const key of OFFICE_ROOM_KEYS) {
+    const d = roomDraft[key];
+    if (!d) return;
+    rooms[key] = { name: d.name.trim() || null, color: d.color };
+  }
+  saveRooms(rooms);
+});
+$('ap-rooms-reset').addEventListener('click', () => {
+  if (!confirm(t('AgentOffice.Appearance.Rooms.ResetConfirm'))) return;
+  saveRooms(Object.fromEntries(OFFICE_ROOM_KEYS.map(key => [key, { name: null, color: null }])));
+});
+
 // Live: a new appearance rev (here or in another tab) reloads; new subagent types join the table.
 function connect() {
   const es = new EventSource('/events');
@@ -411,5 +750,6 @@ function connect() {
   };
 }
 
+loadSymbols().then(() => renderOffice());
 load();
 connect();

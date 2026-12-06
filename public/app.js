@@ -11,8 +11,8 @@
 const W = 1060, H = 1056;
 const SPEED = 150;                  // px per second
 const HALL_SEATS = 50, LOUNGE_SEATS = 4, DEPARTMENTS = 6, DEPT_SEATS = 6;
-const ROOM_COLORS = ['#B8CCE4', '#B7DFC7', '#D3BFE0', '#CBD2D6', '#D2C8C4', '#C9D9D3'];
-const HALL_COLOR = '#C4A484', LOUNGE_COLOR = '#E5C9B3', INFO_COLOR = '#CBD5E1';
+// Hall and department colours and names: public/office-theme.js (set on the appearance page).
+const LOUNGE_COLOR = '#E5C9B3', INFO_COLOR = '#CBD5E1';
 
 const HALL = { x: 16, y: 16, w: 520, h: 320 };
 const INFO = { x: 552, y: 16, w: 268, h: 320 };
@@ -143,6 +143,12 @@ function toneOfKey(key) {
 }
 
 const ownerOf = (agents, k) => agents.find(c => c.kind === 'claude' && c.dept === k);
+// The last snapshot's appearance key (null until one had it): room names, colours, theme, characters.
+let lastAppearance = null;
+// Name and colour of a room key ('hall', 'dept0'..'dept5') as set on the appearance page.
+const roomName = key => officeRoomName(lastAppearance, key);
+const deptName = k => roomName(`dept${k}`);
+const roomColor = key => officeRoomColor(lastAppearance, key);
 // A coordinator of another CLI (agy opened in its own terminal): watched only. Chat, resume, stop
 // and kill drive a claude process, so they are hidden here (the server refuses them too).
 const isOtherCli = a => !!a && a.kind === 'claude' && !!a.provider && a.provider !== 'claude';
@@ -166,18 +172,18 @@ function roomLabel(a, agents, inLounge) {
   const k = deptIndex(a.room);
   if (k === null) {
     const home = homeDept(a, agents);
-    if (home === null) return t('AgentOffice.Room.Hall');
+    if (home === null) return roomName('hall');
     const owner = ownerOf(agents, home);
-    return t('AgentOffice.Room.HallFrom', { room: `P${home + 1}${owner ? ` · ${owner.name}` : ''}` });
+    return t('AgentOffice.Room.HallFrom', { room: `${deptName(home)}${owner ? ` · ${owner.name}` : ''}` });
   }
   const owner = ownerOf(agents, k);
-  return `P${k + 1}${owner ? ` · ${owner.name}` : ''}`;
+  return `${deptName(k)}${owner ? ` · ${owner.name}` : ''}`;
 }
 function roomShort(a, inLounge) {
   if (inLounge) return t('AgentOffice.Room.Lounge');
-  if (deptIndex(a.room) !== null) return `P${deptIndex(a.room) + 1}`;
+  if (deptIndex(a.room) !== null) return deptName(deptIndex(a.room));
   const home = homeDept(a, state && state.agents);
-  return home === null ? t('AgentOffice.Room.Hall') : t('AgentOffice.Room.HallFromShort', { room: `P${home + 1}` });
+  return home === null ? roomName('hall') : t('AgentOffice.Room.HallFromShort', { room: deptName(home) });
 }
 
 // Short name for the map tag: last word of a subagent type, first 8 letters otherwise.
@@ -307,27 +313,39 @@ function box(parent, cls, r, html) {
   parent.appendChild(el);
   return el;
 }
-const VIEWBOX = {
-  'desk-coord': '0 0 56 44', 'desk-dev': '0 0 52 42', 'desk-dev-active': '0 0 52 42', 'chair-aud': '0 0 24 22',
-  'prop-bookshelf': '0 0 40 28', 'prop-whiteboard': '0 0 40 28', 'prop-server': '0 0 36 28',
-  'prop-plant': '0 0 28 28', 'prop-sofa': '0 0 64 28', 'prop-table': '0 0 40 24',
-};
-const sym = (cls, id, r) => box(furnEl, `sym ${cls}`, r, `<svg viewBox="${VIEWBOX[id]}"><use href="#${id}"></use></svg>`);
+// Furniture slots (OFFICE_VIEWBOX, public/office-theme.js): each is drawn by its SVG symbol
+// (index.html), or by the PNG of the furniture pack in use when that pack has the slot (a slot it
+// lacks keeps the symbol). Every furniture piece goes through furnitureNode.
+let furnitureUrls = null; // slot -> versioned URL of the pack in use; null: the built-in look
+const furnitureNode = slot => officeFurnitureNode(slot, furnitureUrls);
+// Draws a slot into a furniture element, whatever it held (a symbol or a pack image).
+function setSlot(el, slot) {
+  el.dataset.slot = slot;
+  el.replaceChildren(furnitureNode(slot));
+}
+function sym(cls, id, r) {
+  const el = box(furnEl, `sym ${cls}`, r);
+  setSlot(el, id);
+  return el;
+}
+// After the furniture pack in use (or its files) changed.
+const redrawFurniture = () => { for (const el of furnEl.querySelectorAll('.sym[data-slot]')) setSlot(el, el.dataset.slot); };
 
-// Seats light up while their agent works: dev desks swap to the glowing-monitor symbol.
+// Seats light up while their agent works: dev desks swap to the glowing-monitor slot.
 const seatEls = new Map(); // `${room}:${seat}` -> element
 function setSeatOn(el, on) {
   if (el.classList.contains('on') === on) return;
   el.classList.toggle('on', on);
-  if (el.classList.contains('dev')) el.querySelector('use').setAttribute('href', on ? '#desk-dev-active' : '#desk-dev');
+  if (el.classList.contains('dev')) setSlot(el, on ? 'desk-dev-active' : 'desk-dev');
 }
 
 const roomEls = new Map(); // room key -> element
 
 // Hall
+// Room names and colours of the hall and departments come from the appearance config (renderRoomLooks).
 const hallEl = box(roomsEl, 'room hall', HALL,
-  `<div class="room-head"><span class="room-title">🏟 ${esc(t('AgentOffice.Room.Hall'))} <small>${esc(t('AgentOffice.Map.Seats', { n: HALL_SEATS }))}</small></span></div>`);
-hallEl.style.setProperty('--room', HALL_COLOR);
+  '<div class="room-head"><span class="room-title">🏟 <span class="room-name"></span> <small></small></span></div>');
+hallEl.querySelector('small').textContent = t('AgentOffice.Map.Seats', { n: HALL_SEATS });
 roomEls.set('hall', hallEl);
 box(furnEl, 'stage', { x: HALL.x + HALL.w - 236, y: HALL.y + 10, w: 220, h: 24 }, esc(t('AgentOffice.Map.Stage')));
 for (let s = 0; s < HALL_SEATS; s++) {
@@ -361,8 +379,8 @@ sym('plant', 'prop-plant', { x: LOUNGE.x + 12, y: LOUNGE.y + LOUNGE.h - 40, w: 2
 // Departments
 DEPT.forEach((D, k) => {
   const el = box(roomsEl, 'room dept', D.room,
-    `<div class="room-head"><span class="room-title">P${k + 1} · <b class="dept-owner">${esc(t('AgentOffice.Room.Empty'))}</b></span><i class="dot room-flag"></i></div>`);
-  el.style.setProperty('--room', ROOM_COLORS[k]);
+    '<div class="room-head"><span class="room-title"><span class="room-name"></span> · <b class="dept-owner"></b></span><i class="dot room-flag"></i></div>');
+  el.querySelector('.dept-owner').textContent = t('AgentOffice.Room.Empty');
   roomEls.set(`dept${k}`, el);
   sym('shelf', 'prop-bookshelf', D.shelf);
   sym('board', 'prop-whiteboard', D.board);
@@ -422,8 +440,7 @@ const DEFAULT_SET = 'default';
 // agent wears (snapshot appearance.assign, appearance.scheduler) and the page only shows it.
 // lastAppearance is the last snapshot that had the key, so a snapshot without it (the module
 // failed) keeps everyone's look. Without any, the old hash choice is the fallback.
-let lastAppearance = null;
-let charPacks = null;   // characters of the shown set: id -> catalog entry; null until the catalog arrives
+let charPacks = null;  // characters of the shown set: id -> catalog entry; null until the catalog arrives
 let charPacksSet = null; // id of the set charPacks belongs to
 let packsRev = null;    // appearance.rev the catalog was asked for
 const shownSet = () => (lastAppearance && typeof lastAppearance.characterSet === 'string' ? lastAppearance.characterSet : DEFAULT_SET);
@@ -445,7 +462,9 @@ function spriteUrl(ch, pose) {
   if (!e && shownSet() === DEFAULT_SET && BUILTIN_CHARS.has(ch)) return `/assets/characters/${ch}/${p}.png`;
   return `/assets/characters/robot/${p}.png`;
 }
-const emoteUrl = name => `/assets/emotes/${EMOTES.includes(name) ? name : 'exclamation'}.png`;
+// Always a URL that loads: the emote pack's image when the pack in use has the name, else the built-in one.
+let emoteUrls = null; // name -> versioned URL of the emote pack in use; null: the built-in emotes
+const emoteUrl = name => officeEmoteUrl(name, emoteUrls);
 // Each URL is preloaded once per page.
 const preloaded = new Set();
 function preload(url) {
@@ -465,13 +484,16 @@ function preloadWorn() {
   if (sel) worn.add(charOf(sel));
   for (const ch of worn) for (const p of POSES) preload(spriteUrl(ch, p));
 }
-// Called with every snapshot. A new rev means the config or the catalog changed: fetch the catalog
-// (page token), then redraw every sprite since a character's URLs may have changed under the same id.
+// Called with every snapshot. A new rev means the config or the catalog changed: apply the theme at
+// once, fetch the catalog (page token), then redraw every sprite, furniture piece and emote since
+// their URLs may have changed under the same names.
 function takeAppearance(s) {
   if (s && s.appearance && typeof s.appearance === 'object') lastAppearance = s.appearance;
   const rev = lastAppearance ? lastAppearance.rev : null;
   if (rev === null || rev === packsRev) return;
   packsRev = rev;
+  applyOfficeTheme(lastAppearance.theme);
+  applyOfficeFloor($('office'), lastAppearance.theme);
   loadPacks(rev).catch(() => { setTimeout(() => { if (packsRev === rev) packsRev = null; }, 10000); }); // retried with a later snapshot
 }
 function loadPacks(rev) {
@@ -484,10 +506,30 @@ function loadPacks(rev) {
     charPacks = map;
     charPacksSet = want;
     preloadWorn();
+    takeThemePacks(r.packs || []);
     for (const p of people.values()) { p.pose = null; setPose(p, 'idle'); }
     renderCharDialog();
     scheduleRender();
   });
+}
+
+// The furniture and emote packs the theme names, as the catalog lists them: a pack missing or invalid
+// gives the built-in look, and each slot the pack lacks falls back on its own.
+function takeThemePacks(packs) {
+  const theme = (lastAppearance && lastAppearance.theme) || {};
+  const urlsOf = kind => {
+    const e = typeof theme[kind] === 'string' && packs.find(p => p && p.kind === kind && p.id === theme[kind] && p.valid);
+    return e && e.urls && typeof e.urls === 'object' ? e.urls : null;
+  };
+  const furniture = urlsOf('furniture');
+  if (JSON.stringify(furniture) !== JSON.stringify(furnitureUrls)) { furnitureUrls = furniture; redrawFurniture(); }
+  const emotes = urlsOf('emotes');
+  if (JSON.stringify(emotes) !== JSON.stringify(emoteUrls)) {
+    emoteUrls = emotes;
+    for (const e of EMOTES) preload(emoteUrl(e));
+    for (const p of people.values()) { const e = p.emote; p.emote = undefined; setEmote(p, e); }
+    schedEl.querySelector('.pill img').src = emoteUrl('exclamation');
+  }
 }
 
 const people = new Map(); // agent id -> person view
@@ -657,7 +699,22 @@ function renderBubbles(agents) {
   });
 }
 
+// Names (textContent) and colours (style.setProperty) of the hall and departments on the map, redone
+// when the appearance rev changed.
+let roomLooksRev;
+function renderRoomLooks() {
+  const rev = lastAppearance ? lastAppearance.rev : null;
+  if (rev === roomLooksRev) return;
+  roomLooksRev = rev;
+  for (const key of OFFICE_ROOM_KEYS) {
+    const el = roomEls.get(key);
+    el.querySelector('.room-name').textContent = roomName(key);
+    el.style.setProperty('--room', roomColor(key));
+  }
+}
+
 function renderMap(agents, lounge, states) {
+  renderRoomLooks();
   const lit = new Set();
   for (const a of agents) {
     if (!lounge.has(a.id) && (a.status === 'working' || a.waiting)) lit.add(`${a.room}:${a.seat}`);
@@ -692,7 +749,7 @@ function renderMap(agents, lounge, states) {
     p.el.classList.toggle('selected', a.id === selectedId);
     p.el.classList.toggle('dim', !matchesFilter(a, st));
     const home = inHallFrom(a, agents, lounge.has(a.id));
-    p.el.querySelector('.name').textContent = home === null ? shortName(a) : `P${home + 1}·${shortName(a)}`;
+    p.el.querySelector('.name').textContent = home === null ? shortName(a) : `${deptName(home)}·${shortName(a)}`;
     p.pillText.textContent = st.short;
     p.pill.hidden = !st.short && !st.emote;
     p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''}${isRemote(a) ? ` · ${machineText(a)}` : ''} — ${st.label}`;
@@ -812,7 +869,7 @@ function renderMachineFilter(agents) {
 }
 
 const roomCount = (agents, lounge, key) => agents.filter(a => a.room === key && !lounge.has(a.id)).length;
-const deptLabel = (agents, k) => { const owner = ownerOf(agents, k); return `P${k + 1} · ${owner ? owner.name : t('AgentOffice.Room.Empty')}`; };
+const deptLabel = (agents, k) => { const owner = ownerOf(agents, k); return `${deptName(k)} · ${owner ? owner.name : t('AgentOffice.Room.Empty')}`; };
 
 // The lists are rebuilt only when what they show changed (renders run up to ~3 times a second).
 let roomListSig = '', agentListSig = '';
@@ -820,10 +877,10 @@ let roomListSig = '', agentListSig = '';
 function renderSidebar(agents, lounge, states) {
   const rooms = [
     { key: 'info', label: t('AgentOffice.Room.Info'), n: sched.active ? 1 : 0, cap: 1, color: INFO_COLOR, empty: !sched.active },
-    { key: 'hall', label: t('AgentOffice.Room.Hall'), n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS, color: HALL_COLOR },
+    { key: 'hall', label: roomName('hall'), n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS, color: roomColor('hall') },
     { key: 'lounge', label: t('AgentOffice.Room.Lounge'), n: lounge.size, cap: LOUNGE_SEATS, color: LOUNGE_COLOR },
     ...DEPT.map((_, k) => ({
-      key: `dept${k}`, label: deptLabel(agents, k), color: ROOM_COLORS[k], empty: !ownerOf(agents, k),
+      key: `dept${k}`, label: deptLabel(agents, k), color: roomColor(`dept${k}`), empty: !ownerOf(agents, k),
       n: roomCount(agents, lounge, `dept${k}`), cap: DEPT_SEATS + 1,
     })),
   ];
@@ -834,8 +891,10 @@ function renderSidebar(agents, lounge, states) {
     $('room-list').replaceChildren(...rooms.map(r => {
       const li = document.createElement('li');
       li.className = `${r.empty ? 'vacant' : ''}${focusRoom === r.key ? ' active' : ''}`;
-      li.innerHTML = `<i class="room-dot" style="background:${r.color}"></i><span class="room-name"></span><span class="mono">${r.n}/${r.cap}</span>`;
+      li.innerHTML = '<i class="room-dot"></i><span class="room-name"></span><span class="mono"></span>';
+      li.querySelector('.room-dot').style.background = r.color;
       li.querySelector('.room-name').textContent = r.label;
+      li.querySelector('.mono').textContent = `${r.n}/${r.cap}`;
       li.addEventListener('click', () => {
         if (r.key === 'info') selectedId = SCHED_ID; // the scheduler is the room's only member
         focusRoom = r.key;
@@ -958,7 +1017,7 @@ function renderRoomTab(roomKey, a, agents, lounge, states) {
     items = sched.active ? [{ id: SCHED_ID, name: 'intake-scheduler', tone: sched.tone, label: sched.label }] : [];
   } else {
     const k = deptIndex(roomKey);
-    name = roomKey === 'lounge' ? t('AgentOffice.Room.Lounge') : k === null ? t('AgentOffice.Room.Hall') : deptLabel(agents, k);
+    name = roomKey === 'lounge' ? t('AgentOffice.Room.Lounge') : k === null ? roomName('hall') : deptLabel(agents, k);
     cap = roomKey === 'lounge' ? LOUNGE_SEATS : k === null ? HALL_SEATS : DEPT_SEATS + 1;
     items = agents.filter(x => (roomKey === 'lounge' ? lounge.has(x.id) : x.room === roomKey && !lounge.has(x.id)))
       .map(x => ({ id: x.id, name: x.name, tone: states.get(x.id).tone, label: states.get(x.id).label }));
@@ -1171,7 +1230,7 @@ function renderDetail(agents, lounge, states) {
         const seats = t('AgentOffice.RoomTab.Seats', { n: roomCount(agents, lounge, `dept${k}`), cap: DEPT_SEATS + 1 });
         return [`dept${k}`, `${deptLabel(agents, k)} ${seats}${owner && owner.id !== mover.id ? t('AgentOffice.RoomTab.Swap') : ''}`];
       }),
-      ['hall', `${t('AgentOffice.Room.Hall')} ${t('AgentOffice.RoomTab.Seats', { n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS })}`],
+      ['hall', `${roomName('hall')} ${t('AgentOffice.RoomTab.Seats', { n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS })}`],
     ];
     const current = mover.dept !== null && mover.dept !== undefined ? `dept${mover.dept}` : 'hall';
     // Rebuild only when the list changed, so live updates don't close an open dropdown.
@@ -1733,7 +1792,7 @@ function renderChat() {
   const name = live ? live.name : recent ? recent.name : t('AgentOffice.Chat.SessionFallback');
   $('chat-avatar').src = spriteUrl(charOf(live || { kind: 'claude', sessionId: chat.sessionId || chat.sessionKey }), 'talk');
   setText($('chat-title'), live
-    ? t('AgentOffice.Chat.TitleLive', { name, where: live.dept !== null && live.dept !== undefined ? `P${live.dept + 1}` : t('AgentOffice.Room.Hall') })
+    ? t('AgentOffice.Chat.TitleLive', { name, where: live.dept !== null && live.dept !== undefined ? deptName(live.dept) : roomName('hall') })
     : t('AgentOffice.Chat.TitleLeft', { name }));
   const sub = $('chat-sub');
   if (live) {

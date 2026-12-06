@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: "Theme văn phòng, tên và màu phòng ban"
-status: todo
+status: done
 priority: P2
 effort: "1.5-2d"
 dependencies: [1, 2, 3]
@@ -82,3 +82,21 @@ dependencies: [1, 2, 3]
 
 - **[Red Team]** Rủi ro: sót một chỗ ghép tên phòng. Giảm thiểu: khi review, chạy lại grep `P\$\{` và `Hội trường` trên `server.js`, `lib/*.js`, `public/*.js`; mọi kết quả còn lại phải là giá trị mặc định bên trong `roomName`.
 - Rollback: gỡ hai action; `rooms`/`theme` mặc định cho ra đúng giao diện hiện tại vì `color: null` dùng hằng cũ.
+
+## Kết quả khi làm (2026-12-06)
+
+Đã làm đủ phạm vi, kể cả mọi mục **[Red Team]**. Theo quyết định của chủ nhân: bộ đồ đạc và bộ emote mỗi loại chọn nguyên bộ, độc lập với bộ nhân vật; slot bộ không có thì dùng hình gốc.
+
+- **Server** (`lib/appearance.js`): action `/appearance/theme` (preset, floor, `vars` thay cả map, `furniture`/`emotes` là bộ hợp lệ của đúng loại hoặc `null`) và `/appearance/rooms` (tên rỗng hoặc `null` về mặc định, tối đa 30 ký tự, không ký tự điều khiển; màu `#RRGGBB` hoặc `null`), cả hai đi qua `updateConfig` (khóa ghi, sanitize strict, tăng `rev`). Thêm `roomName(key)`, `roomHue(key)`, `hueOf(hex)`. Upload đồ đạc/emote dùng lại `/appearance/assets/{upload,commit,delete}`; cảnh báo tỉ lệ 3:4 chỉ còn cho nhân vật.
+- **`server.js`** (sửa nhỏ): `roomName`, `deptHue(d)` (hue của màu phòng, không có thì `DEPT_HUES[d]`), `rehueDept(d)` (điều phối của phòng và subagent có `parent === c.id`), `giveDept` dùng `deptHue`, log "Chuyển sang …" dùng `roomName`, `capacity.hues` suy từ `deptHue`; `ctx.roomName`, `ctx.rehueDept` cho module. `lib/tasks.js` `roomLabel` và `lib/sources.js` `routeLabel` gọi `ctx.roomName` lúc chạy; `roomArg` trong `lib/labels.js` bị bỏ vì không còn ai dùng.
+- **Trang**: file mới `public/office-theme.js` (dùng chung cho bản đồ, Công việc, Nguồn, Giao diện): tên và màu phòng, áp preset bằng class `theme-light`/`theme-night` trên `<html>` và biến màu bằng `style.setProperty`, class hoa văn sàn, `officeFurnitureNode(slot, urls)` và `officeEmoteUrl`. `public/app.js`: `furnitureNode`, `setSlot`, `sym()` gọi `setSlot`, `setSeatOn` đổi slot (không còn `querySelector('use')`), vẽ lại đồ đạc khi bộ đổi, emote (kể cả của intake-scheduler) đi qua `emoteUrl`; tiêu đề phòng dựng với `<span class="room-name">` rỗng, `renderRoomLooks` gán tên bằng `textContent` và màu bằng `--room` theo `rev`; chấm sidebar gán `style.background`. Mọi chỗ ghép tên phòng trong danh sách Context chuyển sang `roomName`/`deptName`. `public/tasks.js`, `public/sources.js` đọc tên và màu từ `state.appearance` và áp theme.
+- **CSS**: biến `--floor` (mặc định bằng màu gỗ cũ), `--wall` (không đặt thì giữ viền cũ), hai preset `light`/`night`, bốn hoa văn sàn bằng gradient, `.sym img` đầy hộp với `object-fit: contain`.
+- **Trang Giao diện**: tab "Văn phòng" (bộ màu, 9 ô màu có nút "Mặc định", hoa văn sàn, xem trước một phòng thu nhỏ với mọi slot đồ đạc và emote, mỗi loại bộ một thẻ: chọn bộ đang dùng, danh sách bộ có Tải thêm/Xóa, upload PNG theo slot) và tab "Phòng ban" (7 dòng: tên, ô màu, ô xem trước, "Mặc định"; ghi chú lịch sử không bị viết lại). Mọi tên đi qua `textContent`. Symbol SVG vẫn chỉ nằm trong `index.html`; trang Giao diện chép sheet symbol từ trang bản đồ để xem trước.
+- **Khóa i18n**: 51 khóa mới `AgentOffice.Appearance.*` ở cả ba file locale. README thêm mục "Office look".
+
+Kiểm thử:
+- `test/appearance.test.js` thêm 5 test (theme action và sanitize, bộ đồ đạc/emote chọn nguyên bộ và upload theo slot, phòng: tên XSS lưu nguyên văn, màu sai bị từ chối ở action và ở import strict, `roomName`/`roomHue`/`rehueDept`; quét mã không còn ghép `P${`; server thật: hue điều phối và subagent đổi theo màu, `capacity.hues`, log "Chuyển sang Backend", sự kiện task và log webhook của Nguồn dùng tên mới). `test/task-link.test.js` thêm `roomName` vào ctx giả (hợp đồng ctx mới). `test/i18n.test.js` quét thêm `office-theme.js`.
+- `OFFICE_TEST_PORT=4410 npm test`: 268 test, 263 pass, 0 fail, 5 skip (các test chỉ chạy trên macOS/Linux, có từ trước).
+- Máy thật, server trên cổng 4410 với Chrome headless: theme `night`, bộ đồ đạc chỉ có `desk-dev`, P2 đổi thành "Backend" màu `#E8A87C`. Nền P2 và chấm sidebar đổi (`rgb(232,168,124)`), hue điều phối P2 và subagent của nó từ 140 sang 24, log "Chuyển sang Backend", trang Nguồn có "Backend", khởi động lại vẫn giữ. Tên `<img src=x onerror=alert(1)>` cho P3: không có `<img>` nào trong `#rooms`, tên hiện thành chữ. Bàn đang làm việc: chỉ có `desk-dev` thì bàn sáng là SVG `desk-dev-active` còn 35 bàn khác là PNG; chỉ có `desk-dev-active` thì 35 bàn tắt là SVG và bàn sáng là PNG. Ảnh chụp ba preset và hai tab: [`plans/reports/images/appearance-phase4/`](../reports/images/appearance-phase4/).
+
+Không còn việc chờ máy thật.

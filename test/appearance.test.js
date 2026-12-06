@@ -1018,3 +1018,177 @@ test('scan: staging and trash folders older than an hour are removed, fresh ones
   await appearance.rescan();
   assert.deepStrictEqual(fs.readdirSync(chars).sort(), ['.keep-me', '.staging-ffffffffffffffff']);
 });
+
+// ---------- office theme and rooms ----------
+const setTheme = body => appearance.actions['/appearance/theme'](body);
+const setRooms = body => appearance.actions['/appearance/rooms'](body);
+
+test('theme: colour overrides outside the list or not #RRGGBB are dropped on load and refused by the action', async () => {
+  const c = appearance.sanitizeAppearance({ theme: { vars: { '--bg': '#ABCDEF', '--text': '#000000', '--wall': 'red',
+    '--floor': '#12345', '--line': '#123456; background:url(x)', '--primary': '#00ff00' } } });
+  assert.deepStrictEqual({ ...c.theme.vars }, { '--bg': '#abcdef', '--primary': '#00ff00' });
+  assert.throws(() => appearance.sanitizeAppearance({ theme: { vars: { '--text': '#000000' } } }, { strict: true }), /theme var/);
+  assert.throws(() => appearance.sanitizeAppearance({ rooms: { dept1: { color: '#E8A87' } } }, { strict: true }), /room color/,
+    'an imported bundle with a bad room colour is refused');
+
+  const data = mkTmp('office-app-theme-');
+  initModule(data);
+  await appearance.rescan();
+  for (const body of [{ preset: 'neon' }, { floor: 'lava' }, { vars: 'x' }, { vars: { '--text': '#000000' } },
+    { vars: { '--bg': 'red' } }, { vars: { '--bg': '#000000', '--evil': '#111111' } }, { furniture: 'no-such-pack' },
+    { emotes: '../x' }, { furniture: 'default' }]) {
+    await assert.rejects(setTheme(body), e => !!errKey(e), JSON.stringify(body));
+  }
+  assert.ok(!fs.existsSync(path.join(data, 'appearance.json')), 'nothing written for refused changes');
+
+  const rev0 = appearance.getRev();
+  await setTheme({ preset: 'night', floor: 'wood', vars: { '--bg': '#101010', '--floor': '#202020' } });
+  await setTheme({ vars: { '--wall': '#303030' } }); // vars replaces the whole map
+  const th = appearance.getConfig().theme;
+  assert.strictEqual(th.preset, 'night');
+  assert.strictEqual(th.floor, 'wood');
+  assert.deepStrictEqual({ ...th.vars }, { '--wall': '#303030' });
+  assert.ok(appearance.getRev() > rev0);
+  initModule(data);
+  assert.strictEqual(appearance.getConfig().theme.floor, 'wood', 'kept across a restart');
+});
+
+test('theme: a furniture or emote pack is chosen whole; a slot it lacks stays built in', async () => {
+  const data = mkTmp('office-app-packs-');
+  initModule(data);
+  const png = makePng({ w: 52, h: 42 });
+  writePack(path.join(data, 'assets', 'furniture', 'wood-desks'), ['desk-dev'], png);
+  writePack(path.join(data, 'assets', 'emotes', 'mono'), ['idea', 'star'], makePng());
+  writePack(path.join(data, 'assets', 'furniture', 'broken'), ['desk-dev'], Buffer.from('not a png'));
+  await appearance.rescan();
+  const desks = appearance.getCatalog().find(e => e.kind === 'furniture' && e.id === 'wood-desks');
+  assert.ok(desks.valid);
+  assert.deepStrictEqual(Object.keys(desks.urls), ['desk-dev'], 'only the slot it has: desk-dev-active stays built in');
+  await rejectsWith(setTheme({ furniture: 'broken' }), 'AgentOffice.Appearance.Error.BadPack');
+  await rejectsWith(setTheme({ furniture: 'mono' }), 'AgentOffice.Appearance.Error.BadPack', 'an emote pack is not furniture');
+  await setTheme({ furniture: 'wood-desks', emotes: 'mono' });
+  assert.strictEqual(appearance.getConfig().theme.furniture, 'wood-desks');
+  assert.strictEqual(appearance.getConfig().theme.emotes, 'mono');
+  assert.strictEqual(appearance.snapshot().appearance.theme.furniture, 'wood-desks');
+  await setTheme({ emotes: null });
+  assert.strictEqual(appearance.getConfig().theme.emotes, null);
+  // A furniture pack goes through the same upload routes as a character set, one slot per file.
+  const { uploadId } = await sendAll('wood-desks', { 'desk-dev-active.png': png }, undefined, 'furniture');
+  await commit({ kind: 'furniture', pack: 'wood-desks', uploadId });
+  const after = appearance.getCatalog().find(e => e.kind === 'furniture' && e.id === 'wood-desks');
+  assert.deepStrictEqual(Object.keys(after.urls).sort(), ['desk-dev', 'desk-dev-active'], 'the slot not sent again is kept');
+  await rejectsWith(upload({ kind: 'furniture', pack: 'wood-desks', uploadId: newUploadId(), file: 'desk-xl.png', data: png.toString('base64') }),
+    'AgentOffice.Appearance.Error.BadFile', 'unknown slot');
+  const up = await upload({ kind: 'emotes', pack: 'mono', uploadId: newUploadId(), file: 'cloud.png', data: makePng().toString('base64') });
+  assert.ok(!up.body.warning, 'no 3:4 warning outside character sets');
+  await remove({ kind: 'furniture', pack: 'wood-desks' });
+  assert.strictEqual(appearance.getConfig().theme.furniture, null, 'deleting the pack in use goes back to the built-in look');
+});
+
+test('rooms: names are stored as typed, colours must be #RRGGBB, roomName and roomHue follow the config', async () => {
+  const data = mkTmp('office-app-rooms-');
+  const ctx = initModule(data);
+  const rehued = [];
+  ctx.rehueDept = d => rehued.push(d);
+  await appearance.rescan();
+  assert.strictEqual(appearance.roomName('dept1'), 'P2');
+  assert.strictEqual(appearance.roomName('hall').key, 'AgentOffice.Room.Hall', 'the hall is translated on the page');
+  assert.strictEqual(appearance.roomHue('dept1'), null);
+  for (const body of [{}, { rooms: 'x' }, { rooms: { dept9: { name: 'x' } } }, { rooms: { lounge: {} } },
+    { rooms: { dept1: { color: '#E8A87' } } }, { rooms: { dept1: { color: 'red' } } }, { rooms: { dept1: { color: 'url(x)' } } },
+    { rooms: { dept1: { name: 'x'.repeat(31) } } }, { rooms: { dept1: { name: 'a\u0007b' } } }, { rooms: { dept1: { name: 5 } } },
+    { rooms: { dept1: 'Backend' } }]) {
+    await assert.rejects(setRooms(body), e => !!errKey(e), JSON.stringify(body));
+  }
+  assert.ok(!fs.existsSync(path.join(data, 'appearance.json')));
+  const xss = '<img src=x onerror=alert(1)>';
+  await setRooms({ rooms: { dept1: { name: '  Backend ', color: '#E8A87C' }, dept2: { name: xss }, hall: { color: '#112233' } } });
+  const rooms = appearance.getConfig().rooms;
+  assert.deepStrictEqual({ ...rooms.dept1 }, { name: 'Backend', color: '#e8a87c' });
+  assert.strictEqual(appearance.roomName('dept1'), 'Backend');
+  assert.strictEqual(appearance.roomName('dept2'), xss, 'stored verbatim: the pages only ever set it as text');
+  assert.strictEqual(appearance.roomHue('dept1'), 24);
+  assert.strictEqual(appearance.hueOf('#0000ff'), 240);
+  assert.strictEqual(appearance.hueOf('#808080'), 0);
+  assert.deepStrictEqual(rehued, [1], 'only departments whose colour changed are re-hued (the hall only changes its floor)');
+  rehued.length = 0;
+  await setRooms({ rooms: { dept1: { name: '', color: null } } });
+  assert.strictEqual(appearance.roomName('dept1'), 'P2', 'an empty name goes back to the default');
+  assert.strictEqual(appearance.roomHue('dept1'), null);
+  assert.deepStrictEqual(rehued, [1]);
+  assert.strictEqual(appearance.snapshot().appearance.rooms.dept2.name, xss);
+});
+
+test('the shared page helpers set colours and names without HTML or CSS strings', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'public', 'office-theme.js'), 'utf8');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|cssText/.test(src));
+  const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.ok(!/querySelector\('use'\)/.test(app), 'a lit desk swaps its slot, it never edits a <use> in place');
+  assert.ok(!/style="background:\$\{/.test(app), 'the sidebar dot colour is set through style.background');
+  // Every room name goes through the room-name helpers: no "P<n>" is built anywhere else.
+  for (const f of ['app.js', 'tasks.js', 'sources.js', 'appearance.js']) {
+    const text = fs.readFileSync(path.join(ROOT, 'public', f), 'utf8');
+    assert.ok(!/`P\$\{/.test(text), `${f} builds no room name of its own`);
+  }
+  for (const f of ['server.js', ...fs.readdirSync(path.join(ROOT, 'lib')).filter(n => n.endsWith('.js')).map(n => `lib/${n}`)]) {
+    const hits = fs.readFileSync(path.join(ROOT, f), 'utf8').split('\n').filter(l => /`P\$\{/.test(l));
+    assert.ok(f === 'lib/appearance.js' ? hits.length === 1 : !hits.length, `${f}: ${hits.join(' | ')}`);
+  }
+});
+
+test('server: room colours re-hue the coordinator and its subagents; new names reach logs, tasks and sources', { timeout: 60000 }, async () => {
+  const { signedHeaders } = require('../lib/hook-auth');
+  const tmp = mkTmp('office-app-srv-rooms-');
+  const child = await startServer(tmp);
+  try {
+    const token = fs.readFileSync(path.join(tmp, '.claude', '.office-page-token'), 'utf8').trim();
+    const hookToken = fs.readFileSync(path.join(tmp, '.claude', '.office-hook-token'), 'utf8').trim();
+    const auth = { 'x-office-token': token };
+    const hook = payload => post('/event', payload, signedHeaders(hookToken, JSON.stringify(payload)).headers);
+    const state = async () => (await request('/state')).json;
+    await hook({ hook_event_name: 'UserPromptSubmit', session_id: 'room-a', prompt: 'x' });
+    await hook({ hook_event_name: 'PreToolUse', session_id: 'room-a', agent_id: 'sub-a', agent_type: 'Explore', tool_name: 'Grep', tool_input: { pattern: 'a' } });
+    let s = await state();
+    const coord = () => s.agents.find(a => a.id === 'claude:room-a');
+    const sub = () => s.agents.find(a => a.agentId === 'sub-a');
+    assert.strictEqual(coord().dept, 0);
+    assert.strictEqual(coord().hue, 210, 'no colour set: the built-in hue');
+    assert.strictEqual(sub().hue, 210);
+    assert.strictEqual(s.capacity.hues[0], 210);
+
+    assert.strictEqual((await post('/appearance/rooms', { rooms: { dept0: { color: 'red' } } }, auth)).status, 400);
+    const r = await post('/appearance/rooms', { rooms: { dept0: { color: '#e8a87c' }, dept1: { name: 'Backend' } } }, auth);
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    s = await state();
+    assert.strictEqual(coord().hue, 24);
+    assert.strictEqual(sub().hue, 24, 'its subagent follows');
+    assert.strictEqual(s.capacity.hues[0], 24);
+    assert.strictEqual(s.appearance.rooms.dept1.name, 'Backend');
+
+    // The coordinator moves to P2: the log line names the room by its new name.
+    const moved = await post('/move', { id: 'claude:room-a', room: 'dept1' }, auth);
+    assert.strictEqual(moved.status, 200, JSON.stringify(moved.json));
+    s = await state();
+    assert.ok(s.log.some(l => l.key === 'AgentOffice.Log.MovedTo' && l.args && l.args.room === 'Backend'), JSON.stringify(s.log.slice(0, 3)));
+    assert.strictEqual(coord().hue, 140, 'dept1 has no colour: its built-in hue');
+
+    // Tasks: an assignment event names the room by its new name.
+    const created = await post('/tasks/create', { title: 'Đổi tên phòng' }, auth);
+    const id = created.json.task.id;
+    assert.strictEqual((await post('/tasks/assign', { id, room: 'dept1' }, auth)).status, 200);
+    const got = (await request(`/tasks/get?id=${id}`, auth)).json;
+    const ev = got.log.find(e => e.key && e.key.startsWith('AgentOffice.Task.Event.Assigned'));
+    assert.ok(ev, JSON.stringify(got.log));
+    assert.strictEqual(ev.args.room, 'Backend');
+
+    // Sources: a webhook item routed to P2 is logged with the new name.
+    const saved = await post('/sources/save', { channel: 'webhook', enabled: true, route: 'dept1', names: ['ci-build'] }, auth);
+    assert.strictEqual(saved.status, 200, JSON.stringify(saved.json));
+    const hooked = await post('/hooks/ci-build', { title: 'build failed' });
+    assert.strictEqual(hooked.status, 202, JSON.stringify(hooked.json));
+    s = await state();
+    assert.ok(s.log.some(l => l.key === 'AgentOffice.Sources.Log.WebhookItem' && l.args && l.args.route === 'Backend'), 'sources use the new name');
+  } finally {
+    await stopServer(child);
+  }
+});

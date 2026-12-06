@@ -33,10 +33,49 @@
   <main class="ap-main">
     <nav class="tabs ap-tabs" role="tablist">
       <button class="active" type="button" role="tab" aria-selected="true" data-tab="characters" data-i18n="AgentOffice.Appearance.Tab.Characters">Nhân vật</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="office" data-i18n="AgentOffice.Appearance.Tab.Office">Văn phòng</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="rooms" data-i18n="AgentOffice.Appearance.Tab.Rooms">Phòng ban</button>
     </nav>
+    <div class="muted small" id="ap-note" aria-live="polite" data-i18n="AgentOffice.Appearance.Loading">Đang tải…</div>
 
-    <section class="ap-tab" id="tab-characters">
-      <div class="muted small" id="ap-note" aria-live="polite" data-i18n="AgentOffice.Appearance.Loading">Đang tải…</div>
+    <section class="ap-tab" id="tab-office" role="tabpanel" hidden>
+      <div class="ap-grid">
+        <div class="card ap-card">
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Office.ThemeTitle">Màu giao diện</span></div>
+          <label class="ap-field"><span data-i18n="AgentOffice.Appearance.Office.Preset">Bộ màu</span>
+            <select id="ap-preset"></select></label>
+          <div class="ap-colors" id="ap-colors"></div>
+          <p class="muted small" data-i18n="AgentOffice.Appearance.Office.ColorsNote">Mỗi ô màu ghi đè một màu của bộ màu; "Mặc định" bỏ ghi đè.</p>
+          <label class="ap-field"><span data-i18n="AgentOffice.Appearance.Office.Floor">Hoa văn sàn</span>
+            <select id="ap-floor"></select></label>
+        </div>
+        <div class="card ap-card">
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Office.Preview">Xem trước</span></div>
+          <p class="muted small" data-i18n="AgentOffice.Appearance.Office.PreviewNote">Một phòng thu nhỏ với màu, sàn, đồ đạc và emote đang dùng.</p>
+          <div class="ap-preview" id="ap-preview"></div>
+        </div>
+        <div class="card ap-card ap-wide" id="ap-pack-furniture"></div>
+        <div class="card ap-card ap-wide" id="ap-pack-emotes"></div>
+      </div>
+    </section>
+
+    <section class="ap-tab" id="tab-rooms" role="tabpanel" hidden>
+      <div class="card ap-card">
+        <div class="section-head"><span data-i18n="AgentOffice.Appearance.Rooms.Title">Tên và màu phòng ban</span></div>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Rooms.Note">Tên mới hiện trên bản đồ, thanh bên, menu chuyển phòng, chat, trang Công việc và trang Nguồn.</p>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Rooms.History">Dòng log và sự kiện công việc đã ghi giữ tên cũ: đổi tên không viết lại lịch sử.</p>
+        <table class="ap-table ap-rooms">
+          <thead><tr><th data-i18n="AgentOffice.Appearance.Rooms.Col.Room">Phòng</th><th data-i18n="AgentOffice.Appearance.Rooms.Col.Name">Tên</th><th data-i18n="AgentOffice.Appearance.Rooms.Col.Color">Màu</th></tr></thead>
+          <tbody id="ap-rooms"></tbody>
+        </table>
+        <div class="ap-up-row">
+          <button class="btn primary" id="ap-rooms-save" type="button" data-i18n="AgentOffice.Appearance.Rooms.Save">Lưu tên và màu</button>
+          <button class="btn danger" id="ap-rooms-reset" type="button" data-i18n="AgentOffice.Appearance.Reset">Đặt lại mặc định</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="ap-tab" id="tab-characters" role="tabpanel">
       <div class="card ap-card">
         <div class="section-head"><span data-i18n="AgentOffice.Appearance.Set.Title">Bộ nhân vật</span></div>
         <p class="muted small" data-i18n="AgentOffice.Appearance.Set.Note">Mỗi bộ là cả một dàn nhân vật. Mọi agent mặc nhân vật của bộ đang dùng; bảng bên dưới gán nhân vật trong bộ đó.</p>
@@ -102,6 +141,7 @@
 <script src="/locales/vi.js"></script>
 <script src="/locales/en.js"></script>
 <script src="/locales/kiemhiep.js"></script>
+<script src="/office-theme.js"></script>
 <script src="/appearance.js"></script>
 </body>
 </html>

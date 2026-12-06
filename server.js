@@ -67,7 +67,8 @@ const { createInbox, wrapMessage: inboxWrap, idsIn: inboxIdsIn, hhmm: hhmmText }
 const claudeLaunch = require('./lib/claude-launch');
 const terminalLaunch = require('./lib/terminal-launch');
 const platformProcess = require('./lib/platform-process');
-const { msg, isMsg, roomArg, labelError, errorMsg, keyed } = require('./lib/labels');
+const { msg, isMsg, labelError, errorMsg, keyed } = require('./lib/labels');
+const appearance = require('./lib/appearance');
 const { sessionsToRemove } = require('./lib/session-liveness');
 const { sessionKey, parseSessionKey, isSessionKey } = require('./lib/session-key');
 const { createHistory, loadOfficeState, createStateSaver, dayFormatter } = require('./lib/history');
@@ -352,10 +353,25 @@ function freeDept() {
   return null;
 }
 
+// Room names and department colours are set on the appearance page (lib/appearance.js).
+const roomName = key => appearance.roomName(key);
+// The ring hue of a department's coordinator: the hue of the room's colour, else the built-in one.
+function deptHue(d) {
+  const h = appearance.roomHue(`dept${d}`);
+  return h === null ? DEPT_HUES[d] : h;
+}
+// After a room colour change: the coordinator of department d and its subagents take the new hue.
+function rehueDept(d) {
+  const c = coordinators().find(o => o.dept === d);
+  if (!c) return;
+  c.hue = deptHue(d);
+  for (const a of list()) if (a.parent === c.id) a.hue = c.hue;
+}
+
 // A coordinator sits at the coordinator desk (seat -1) of its own department; without one it sits in the hall.
 function giveDept(c, d) {
   c.dept = d;
-  c.hue = DEPT_HUES[d];
+  c.hue = deptHue(d);
   c.room = `dept${d}`;
   c.seat = -1;
 }
@@ -430,7 +446,7 @@ function moveCoordinator(c, target) {
   for (const s of subs) seatSubagent(s);
   for (const id of moved) {
     const m = agents.get(id);
-    addLog(m, msg('AgentOffice.Log.MovedTo', { room: roomArg(m.dept) }), m.status);
+    addLog(m, msg('AgentOffice.Log.MovedTo', { room: roomName(m.dept === null ? 'hall' : `dept${m.dept}`) }), m.status);
   }
   return moved;
 }
@@ -1716,7 +1732,7 @@ function snapshot() {
     plan: { limits: plan.limits, updatedAt: plan.updatedAt, ...keyed('error', plan.error) },
     contextWindow: CONTEXT_WINDOW,
     inboxEnabled: INBOX_ON,
-    capacity: { hall: HALL_SEATS, departments: DEPARTMENTS, deptSeats: DEPT_SEATS, hues: DEPT_HUES },
+    capacity: { hall: HALL_SEATS, departments: DEPARTMENTS, deptSeats: DEPT_SEATS, hues: DEPT_HUES.map((_, d) => deptHue(d)) },
     ...Object.assign({}, ...modules.map(m => {
       try { return m.snapshot ? m.snapshot() : {}; } catch (e) { console.error('module snapshot failed:', e.message); return {}; }
     })),
@@ -2756,6 +2772,7 @@ const moduleCtx = {
   DATA_DIR,
   PORT, // the port actually served: the Google sign-in's loopback redirect URI is built from it
   agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
+  roomName, rehueDept,
   upsertExternalSession, removeExternalSession,
   getLog: () => log,
   // tasks linked to an existing session (lib/tasks.js)

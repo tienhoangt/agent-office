@@ -14,6 +14,7 @@
   --primary-box: #4F46E5;
   --on-primary-box: #DAD7FF;
   --wood: #4A3C31;
+  --floor: #4A3C31;  /* office floor between the rooms (map); --wall (room borders) is unset by default */
   --ink: #1E1B18;
   --t-blue: #38BDF8;
   --t-orange: #F59E0B;
@@ -25,6 +26,22 @@
   --display: "Red Hat Display", "Segoe UI", system-ui, sans-serif;
   --mono: "Spline Sans Mono", Consolas, "Cascadia Mono", monospace;
 }
+/* Theme presets (appearance page): a class on <html>; colour overrides are inline variables on top. */
+:root.theme-light {
+  --bg: #F4EFEA; --lowest: #FFFFFF; --low: #ECE6E0; --surface: #E4DDD6; --high: #D9D1C9; --highest: #CCC3BA;
+  --text: #241F1B; --muted: #574F48; --outline: #7A7168; --line: #CDC3B9;
+  --primary: #4F46E5; --primary-box: #4F46E5; --on-primary-box: #FFFFFF; --t-violet: #6D5DD3;
+  --wood: #B59A7E; --floor: #CDB79E; --wall: #8C7B6B;
+}
+:root.theme-night {
+  --bg: #0B0E14; --lowest: #07090D; --low: #10141B; --surface: #151A23; --high: #1E2430; --highest: #28303E;
+  --text: #DCE3EE; --muted: #A8B3C5; --outline: #7B8698; --line: #2C3444;
+  --primary: #8AB4FF; --primary-box: #2F5BD3; --on-primary-box: #E3ECFF; --t-violet: #8AB4FF;
+  --wood: #1F2633; --floor: #161C27; --wall: #05070A;
+}
+:root.theme-night .room { filter: brightness(.78) saturate(.8); }
+:root.theme-night .room.dept { filter: brightness(.7) saturate(.45); }
+:root.theme-night .room.dept.taken { filter: brightness(.82) saturate(.8); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
@@ -190,13 +207,27 @@ button { font: inherit; color: inherit; }
 #stage { flex: none; position: relative; }
 #office {
   position: absolute; left: 0; top: 0; width: 1060px; height: 1056px; overflow: hidden;
-  transform-origin: 0 0; border-radius: 16px; background: var(--wood);
+  transform-origin: 0 0; border-radius: 16px; background-color: var(--floor);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45), inset 0 0 0 1px var(--line);
+}
+/* Floor patterns over --floor (appearance page): a fixed list of classes, never a CSS string from the config. */
+.floor-tile {
+  background-image: linear-gradient(to right, rgba(0, 0, 0, .18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, .18) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.floor-wood {
+  background-image: repeating-linear-gradient(to bottom, rgba(0, 0, 0, .2) 0 1px, transparent 1px 16px),
+    repeating-linear-gradient(to right, rgba(255, 255, 255, .04) 0 60px, rgba(0, 0, 0, .05) 60px 120px);
+}
+.floor-check {
+  background-image: conic-gradient(rgba(255, 255, 255, .07) 25%, transparent 0 50%, rgba(255, 255, 255, .07) 0 75%, transparent 0);
+  background-size: 40px 40px;
 }
 #office > div { position: absolute; inset: 0; }
 #rooms > div, #furniture > div { position: absolute; }
 
-.room { border-radius: 12px; border: 2px solid rgba(30, 27, 24, .35); background-color: var(--room); }
+.room { border-radius: 12px; border: 2px solid var(--wall, rgba(30, 27, 24, .35)); background-color: var(--room); }
 .room-head {
   position: absolute; top: 8px; left: 12px; right: 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
   color: var(--ink); pointer-events: none;
@@ -224,8 +255,9 @@ button { font: inherit; color: inherit; }
 .room.focus { box-shadow: 0 0 0 3px var(--primary); }
 
 .sym svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.sym img { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: auto; user-select: none; }
 .chair.on { filter: brightness(1.35) drop-shadow(0 0 3px rgba(195, 192, 255, .8)); }
-.desk.on svg { filter: drop-shadow(0 0 4px rgba(56, 189, 248, .55)); }
+.desk.on svg, .desk.on img { filter: drop-shadow(0 0 4px rgba(56, 189, 248, .55)); }
 .desk.dev:not(.on) { opacity: .85; }
 .stage {
   display: flex; align-items: center; justify-content: center; border-radius: 4px; background: var(--wood);
