@@ -76,6 +76,7 @@ window.OFFICE_LOCALES.en = {
   'AgentOffice.Conn.Online': 'online',
   'AgentOffice.Nav.Label': 'Switch view',
   'AgentOffice.Nav.Map': 'Floor plan',
+  'AgentOffice.Layout.Resize': "Drag to resize, double-click for the default width",
   'AgentOffice.Nav.Tasks': 'Task board',
   'AgentOffice.Nav.Sources': 'Sources',
   'AgentOffice.Room.Hall': 'Hall',

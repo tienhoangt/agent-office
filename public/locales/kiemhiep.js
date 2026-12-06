@@ -76,6 +76,7 @@ window.OFFICE_LOCALES.kiemhiep = {
   'AgentOffice.Conn.Online': 'Kinh mạch thông',
   'AgentOffice.Nav.Label': 'Chuyển thế trận',
   'AgentOffice.Nav.Map': 'Bản đồ sơn môn',
+  'AgentOffice.Layout.Resize': "Kéo để nới rộng giang sơn, bấm đúp để quy về bản cũ",
   'AgentOffice.Nav.Tasks': 'Bảng truy nã',
   'AgentOffice.Nav.Sources': 'Mạng lưới mật thám',
   'AgentOffice.Room.Hall': 'Đại sảnh võ lâm',

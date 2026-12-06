@@ -85,6 +85,7 @@ window.OFFICE_LOCALES.vi = {
   // Views (top navigation)
   'AgentOffice.Nav.Label': 'Chuyển chế độ xem',
   'AgentOffice.Nav.Map': 'Sơ đồ phòng',
+  'AgentOffice.Layout.Resize': "Kéo để đổi độ rộng, bấm đúp để về mặc định",
   'AgentOffice.Nav.Tasks': 'Bảng công việc',
   'AgentOffice.Nav.Sources': 'Kết nối nguồn',
 

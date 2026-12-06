@@ -2165,6 +2165,50 @@ $('machine-filter').addEventListener('change', e => { machineFilter = e.target.v
 $('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });
 $('toggle-right').addEventListener('click', () => { $('layout').classList.toggle('no-right'); fit(); });
 
+// Sidebar widths: drag the edge handle, double-click it for the default. Kept per browser.
+const SIDE_W = { left: { def: 216, min: 160, max: 480 }, right: { def: 296, min: 260, max: 760 } };
+const CENTER_MIN = 320;
+function setSideWidth(side, px, save) {
+  const lim = SIDE_W[side];
+  const other = side === 'left' ? 'right' : 'left';
+  const otherW = parseFloat(getComputedStyle($('layout')).getPropertyValue(`--${other}-w`)) || SIDE_W[other].def;
+  const room = $('layout').clientWidth - CENTER_MIN - otherW;
+  const w = Math.round(Math.max(lim.min, Math.min(lim.max, room > lim.min ? room : lim.min, px)));
+  $('layout').style.setProperty(`--${side}-w`, `${w}px`);
+  if (save) { try { localStorage.setItem(`office.${side}W`, String(w)); } catch { /* storage off */ } }
+  fit();
+}
+for (const side of ['left', 'right']) {
+  const saved = Number(localStorage.getItem(`office.${side}W`));
+  if (saved) $('layout').style.setProperty(`--${side}-w`, `${Math.max(SIDE_W[side].min, Math.min(SIDE_W[side].max, saved))}px`);
+}
+document.querySelectorAll('.resizer').forEach(h => {
+  const side = h.dataset.side;
+  h.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('dragging');
+    document.body.classList.add('resizing');
+    const box = $('layout').getBoundingClientRect();
+    const move = ev => setSideWidth(side, side === 'left' ? ev.clientX - box.left : box.right - ev.clientX, false);
+    const up = ev => {
+      move(ev);
+      h.removeEventListener('pointermove', move);
+      h.removeEventListener('pointerup', up);
+      h.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      setSideWidth(side, parseFloat($('layout').style.getPropertyValue(`--${side}-w`)) || SIDE_W[side].def, true);
+    };
+    h.addEventListener('pointermove', move);
+    h.addEventListener('pointerup', up);
+  });
+  h.addEventListener('dblclick', () => {
+    $('layout').style.removeProperty(`--${side}-w`);
+    try { localStorage.removeItem(`office.${side}W`); } catch { /* storage off */ }
+    fit();
+  });
+});
+
 function fit() {
   const c = $('center');
   const s = Math.max(0.35, Math.min(1.2, (c.clientWidth - 24) / W, (c.clientHeight - 24) / H));
