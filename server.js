@@ -60,6 +60,7 @@ const MIME = {
 // tick reads at most SCAN_BUDGET_BYTES in total, and agents show what has been read so far.
 const { createScanQueue, messageText, short, OUTPUT_WINDOW_MS } = require('./lib/transcript-scan');
 const { ASYNC_EVENTS } = require('./lib/hook-manifest');
+const { ATTENTION_EVENTS, notificationKind, toolKey, endsAttention } = require('./lib/attention');
 const hookAuth = require('./lib/hook-auth');
 const { createInbox, wrapMessage: inboxWrap, idsIn: inboxIdsIn, hhmm: hhmmText } = require('./lib/session-inbox');
 const claudeLaunch = require('./lib/claude-launch');
@@ -614,6 +615,7 @@ function finishExternal(sub, exitCode, note, failedFlag) {
   const failed = failedFlag || (exitCode !== null && exitCode !== 0);
   const text = note || (failed ? msg('AgentOffice.Activity.ExitError', { code: exitCode }) : msg('AgentOffice.Activity.Completed'));
   setStatus(sub, 'done', text, null, failed);
+  if (failed) setAttention(sub, 'error', { detail: text });
   addLog(sub, text, 'done');
 }
 
@@ -676,6 +678,7 @@ function finishForegroundWork(sessionId) {
   for (const a of list()) {
     if (a.kind !== 'subagent' || a.sessionId !== sessionId || a.status !== 'working' || a.background) continue;
     const ended = msg('AgentOffice.Activity.EndedWithTurn');
+    clearAttention(a); // an interrupted turn closes the permission prompts of its foreground work
     if (a.external) finishExternal(a, null, ended);
     else if (a.toolUseId) { setStatus(a, 'done', ended, null); addLog(a, ended, 'done'); }
   }
@@ -690,6 +693,44 @@ function addLog(agent, text, status, tool) {
   if (log.length > MAX_LOG) log.length = MAX_LOG;
 }
 
+// ---------- attention flags (lib/attention.js) ----------
+// agent.attention = null | { kind, since, detail, detailKey, detailArgs } is public (snapshot);
+// detail is a short label like the activity. The Notification text (attentionMessage) and the call
+// a permission is for (attentionCall) stay on the server: GET /session/attention, page token.
+const ERROR_ATTENTION_MS = Number(process.env.CLAUDE_OFFICE_ERROR_ATTENTION_MS) || 2 * 60000;
+const ATTENTION_LOG = {
+  permission: 'AgentOffice.Log.AttentionPermission', question: 'AgentOffice.Log.AttentionQuestion',
+  idle: 'AgentOffice.Log.AttentionIdle', quota: 'AgentOffice.Log.AttentionQuota',
+};
+
+// The same kind for the same call keeps its time (a repeated report is not a new prompt).
+function setAttention(a, kind, { detail = null, call = null, message = null } = {}) {
+  if (!a.attention || a.attention.kind !== kind || a.attentionCall !== call) {
+    const m = isMsg(detail) ? detail : null;
+    a.attention = { kind, since: now(), detail: m ? m.text : null, detailKey: m ? m.key : null, detailArgs: m && m.args ? m.args : null };
+    a.attentionCall = call;
+    a.attentionMessage = null;
+    if (kind === 'error') {
+      const att = a.attention;
+      setTimeout(() => { if (a.attention === att) { clearAttention(a); broadcast(); } }, ERROR_ATTENTION_MS).unref();
+    }
+  }
+  if (message) a.attentionMessage = message;
+}
+
+function clearAttention(a) {
+  a.attention = null;
+  a.attentionCall = null;
+  a.attentionMessage = null;
+}
+
+// GET /session/attention?id=<agent id>: the flag of one agent with its Notification text.
+function sessionAttention(params) {
+  const a = agents.get(String(params.get('id') || ''));
+  if (!a) throw labelError('AgentOffice.Error.AgentNotFound');
+  return { id: a.id, attention: a.attention || null, message: a.attention ? a.attentionMessage || null : null };
+}
+
 // ---------- hook payload -> state ----------
 // ts: when the hook of this event started (see hookStartTime), or null.
 // Synchronous hooks are always applied: parallel tool calls legitimately fire their hooks at the
@@ -702,13 +743,18 @@ const endedSessions = new Map(); // sessionId -> hook start time of its SessionE
 function handleEvent(p, ts = null, nonce = null) {
   const ev = p.hook_event_name || p.event || 'Unknown';
   rawEvents.unshift({ t: now(), ev, tool: p.tool_name, agent_id: p.agent_id, agent_type: p.agent_type,
-    session: p.session_id, tool_use_id: p.tool_use_id, keys: p.keys });
+    session: p.session_id, tool_use_id: p.tool_use_id, notification_type: p.notification_type, keys: p.keys });
   if (rawEvents.length > 200) rawEvents.length = 200;
 
   const sessionId = p.session_id || 'default';
   if (ts && ASYNC_EVENTS.has(ev)) {
     const known = agents.get(claudeId(sessionId));
-    const newest = Math.max((known && known.lastEventTs) || 0, endedSessions.get(sessionId) || 0);
+    // A report (PermissionRequest, Notification) is ordered against the events of its own agent
+    // only: a newer event of a parallel subagent must not drop the main conversation's report.
+    const report = ATTENTION_EVENTS.has(ev);
+    const self = report && p.agent_id ? findSubagent(a => a.agentId === p.agent_id) : known;
+    const selfTs = self ? (report ? self.eventTs : self.lastEventTs) : 0;
+    const newest = Math.max(selfTs || 0, endedSessions.get(sessionId) || 0);
     if (ts < newest) {
       rawEvents[0].stale = true;
       return { claude: known || { id: claudeId(sessionId) }, hookOutput: null };
@@ -727,6 +773,16 @@ function handleEvent(p, ts = null, nonce = null) {
   const tool = p.tool_name;
   const input = p.tool_input || {};
   let deliverOnStop = false;
+  if (ts) owner.eventTs = Math.max(owner.eventTs || 0, ts);
+  // Attention flags (lib/attention.js). An event of a subagent the office does not know (only a
+  // SubagentStop can be one) is not the coordinator's own event.
+  const ownEvent = !(p.agent_id && !insideSub);
+  const hadPermission = !!(owner.attention && owner.attention.kind === 'permission');
+  if (ownEvent && endsAttention(owner.attention, ev, { notificationType: p.notification_type,
+    sameCall: ev === 'PreToolUse' && owner.attentionCall === toolKey(tool, toolDetail(tool, input).text) })) clearAttention(owner);
+  // Idle and quota flags of the coordinator end with any event of its session.
+  if (owner !== claude && claude.attention && (claude.attention.kind === 'idle' || claude.attention.kind === 'quota')
+    && !ATTENTION_EVENTS.has(ev)) clearAttention(claude);
 
   switch (ev) {
     case 'SessionStart':
@@ -770,6 +826,7 @@ function handleEvent(p, ts = null, nonce = null) {
         // Background subagents return immediately; their SubagentStop marks them done.
         if (sub && !sub.background) {
           setStatus(sub, 'done', msg(failed ? 'AgentOffice.Activity.Failed' : 'AgentOffice.Activity.Completed'), undefined, failed);
+          if (failed) setAttention(sub, 'error', { detail: msg('AgentOffice.Log.EndedWithError') });
           addLog(sub, msg(failed ? 'AgentOffice.Log.EndedWithError' : 'AgentOffice.Log.HandedOver'), 'done');
         }
         setStatus(claude, 'working', msg('AgentOffice.Activity.ReviewingSubagent'), 'plan');
@@ -777,6 +834,8 @@ function handleEvent(p, ts = null, nonce = null) {
       } else {
         setStatus(owner, 'working', failed ? msg('AgentOffice.Activity.ToolFailed', { tool }) : msg('AgentOffice.Activity.Thinking'), undefined, failed);
         owner.tool = null;
+        // A refused permission and an interrupt (Esc) also end as a failure: not an error to report.
+        if (failed && !hadPermission && !p.is_interrupt) setAttention(owner, 'error', { detail: msg('AgentOffice.Activity.ToolFailed', { tool }) });
         if (SHELL_TOOLS.has(tool)) endExternalCall(p, failed);
       }
       break;
@@ -828,6 +887,29 @@ function handleEvent(p, ts = null, nonce = null) {
       removeSession(sessionId);
       addLog(claude, msg('AgentOffice.Log.LeftOffice'), 'idle');
       break;
+
+    // Reports only (async hooks): the office never answers allow/deny.
+    case 'PermissionRequest': {
+      const detail = toolDetail(tool, input);
+      const known = owner.attention && owner.attention.kind === 'permission' && owner.attentionCall === toolKey(tool, detail.text);
+      setAttention(owner, 'permission', { detail, call: toolKey(tool, detail.text) });
+      if (!known) addLog(owner, msg('AgentOffice.Log.PermissionRequested', { detail }), owner.status, tool);
+      break;
+    }
+
+    case 'Notification': {
+      const kind = notificationKind(p.notification_type);
+      if (!kind) { addLog(owner, msg('AgentOffice.Log.Notification', { type: p.notification_type || '?' }), owner.status); break; }
+      // The ~6 s reminder of a prompt PermissionRequest already flagged keeps that flag (and its
+      // time, so the page does not notify twice); without agent_id it may be a subagent's prompt.
+      const waiting = kind === 'permission' && [owner, ...(p.agent_id ? [] : list().filter(a => a.sessionId === sessionId))]
+        .find(a => a.attention && a.attention.kind === 'permission');
+      if (waiting) { if (p.message) waiting.attentionMessage = p.message; break; }
+      const fresh = !owner.attention || owner.attention.kind !== kind;
+      setAttention(owner, kind, { message: p.message });
+      if (fresh) addLog(owner, msg(ATTENTION_LOG[kind]), owner.status);
+      break;
+    }
 
     default:
       addLog(owner, ev, owner.status);
@@ -1583,7 +1665,8 @@ function scanWorkflowRun(c, dir, d) {
 
 // ---------- SSE ----------
 // Fields of an agent that stay on the server (paths, process bookkeeping, the launch marker).
-const PRIVATE_AGENT_FIELDS = ['transcript', 'marker', 'pidCreated', 'pidLookup', 'killing', 'isNew', 'lastEventTs'];
+const PRIVATE_AGENT_FIELDS = ['transcript', 'marker', 'pidCreated', 'pidLookup', 'killing', 'isNew', 'lastEventTs',
+  'eventTs', 'attentionCall', 'attentionMessage'];
 function publicAgent(a) {
   const out = { ...a };
   for (const k of PRIVATE_AGENT_FIELDS) delete out[k];
@@ -1799,6 +1882,10 @@ function sanitizeEvent(raw) {
     prompt: typeof raw.prompt === 'string' ? raw.prompt.slice(0, 1000) : undefined,
     tool_input: cleanToolInput(raw.tool_input),
     tool_response: raw.tool_response,
+    is_interrupt: raw.is_interrupt === true,
+    // Notification: its text is private (attentionMessage), cut to 200 characters.
+    notification_type: textField(raw.notification_type, 64),
+    message: typeof raw.message === 'string' ? raw.message.slice(0, 200) : undefined,
     keys: Object.keys(raw).slice(0, 40).join(',').slice(0, 400),
   };
 }
@@ -2215,6 +2302,11 @@ function route(req, res) {
   if (req.method === 'GET' && pathname === '/session/inbox') {
     if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
     try { return sendJson(res, 200, sessionInbox(searchParams)); }
+    catch (e) { return sendJson(res, 400, errorBody(e)); }
+  }
+  if (req.method === 'GET' && pathname === '/session/attention') {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    try { return sendJson(res, 200, sessionAttention(searchParams)); }
     catch (e) { return sendJson(res, 400, errorBody(e)); }
   }
   if (req.method === 'GET' && pathname === '/session/messages') {

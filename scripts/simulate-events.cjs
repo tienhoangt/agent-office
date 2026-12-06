@@ -1,6 +1,8 @@
 // Plays fake Claude Code sessions through hooks/send-event.cjs so the office can be checked
 // without running Claude. Six sessions: the first five get a department, the sixth's
 // subagents go to the hall. Usage: npm run demo
+// `node scripts/simulate-events.cjs attention` plays the attention flags instead: a session waiting
+// for a permission (with the ~6 s reminder), one asking a question, one idle, and a failing tool.
 // The hook signs its requests with ~/.claude/.office-hook-token, which the server writes on start;
 // CLAUDE_OFFICE_URL points it at another port (e.g. a test server).
 'use strict';
@@ -24,11 +26,36 @@ function send(session, payload) {
   });
 }
 
+// Each step waits a little so the page shows every state (and its browser notification).
+async function attentionDemo() {
+  const push = { tool_name: 'Bash', tool_input: { command: 'git push origin main' } };
+  send('Alpha', { hook_event_name: 'UserPromptSubmit', prompt: 'Push the release' });
+  send('Bravo', { hook_event_name: 'UserPromptSubmit', prompt: 'Plan the migration' });
+  send('Charlie', { hook_event_name: 'UserPromptSubmit', prompt: 'Build it' });
+  await sleep(1500);
+  send('Alpha', { hook_event_name: 'PreToolUse', tool_use_id: 'alpha-push', ...push });
+  send('Alpha', { hook_event_name: 'PermissionRequest', ...push, permission_suggestions: [] });
+  send('Bravo', { hook_event_name: 'Notification', notification_type: 'elicitation_dialog', message: 'Which database should the migration target?' });
+  send('Charlie', { hook_event_name: 'PreToolUse', tool_use_id: 'charlie-build', tool_name: 'Bash', tool_input: { command: 'npm run build' } });
+  send('Charlie', { hook_event_name: 'PostToolUseFailure', tool_use_id: 'charlie-build', tool_name: 'Bash', tool_input: { command: 'npm run build' } });
+  await sleep(6000);
+  send('Alpha', { hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+  await sleep(6000);
+  send('Alpha', { hook_event_name: 'PostToolUse', tool_use_id: 'alpha-push', ...push });
+  send('Bravo', { hook_event_name: 'UserPromptSubmit', prompt: 'Postgres' });
+  await sleep(1500);
+  for (const s of ['Alpha', 'Bravo', 'Charlie']) send(s, { hook_event_name: 'Stop' });
+  await sleep(1500);
+  send('Delta', { hook_event_name: 'Notification', notification_type: 'idle_prompt', message: 'Claude is waiting for your input' });
+  console.log('attention demo done');
+}
+
 (async () => {
   if (!fs.existsSync(TOKEN_FILE)) {
     console.error(`No hook token at ${TOKEN_FILE}: start the server once first (it creates the file).`);
     process.exit(1);
   }
+  if (process.argv[2] === 'attention') return attentionDemo();
   for (const s of SESSIONS) send(s, { hook_event_name: 'UserPromptSubmit', prompt: `Task for ${s}` });
   await sleep(1500);
 
