@@ -115,7 +115,7 @@ const http = require('http');
 const os = require('os');
 const { signedHeaders } = require('../lib/hook-auth');
 
-const PORT = 4394;
+const PORT = Number(process.env.OFFICE_TEST_PORT) || 4394; // parallel worktrees each set their own
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-i18n-'));
 const env = {
   ...process.env,

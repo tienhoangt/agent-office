@@ -44,7 +44,7 @@ test('sessionsToRemove: gone pid leaves, live pid stays silent, no pid follows t
   ]);
 });
 
-const PORT = 4394;
+const PORT = Number(process.env.OFFICE_TEST_PORT) || 4394; // parallel worktrees each set their own
 const ROOT = path.join(__dirname, '..');
 const STALE_MS = 4000;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-liveness-'));

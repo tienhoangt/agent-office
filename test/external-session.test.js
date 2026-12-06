@@ -75,7 +75,7 @@ test('invalid payloads and Claude ids are refused', () => {
 });
 
 // ---------- real server ----------
-const PORT = 4394;
+const PORT = Number(process.env.OFFICE_TEST_PORT) || 4394; // parallel worktrees each set their own
 const ROOT = path.join(__dirname, '..');
 
 function startServer(env) {

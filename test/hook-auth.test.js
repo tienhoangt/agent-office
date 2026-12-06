@@ -12,7 +12,7 @@ const { spawn } = require('child_process');
 const auth = require('../lib/hook-auth');
 const { outputFor } = require('../hooks/send-event.cjs');
 
-const PORT = 4394;
+const PORT = Number(process.env.OFFICE_TEST_PORT) || 4394; // parallel worktrees each set their own
 const ROOT = path.join(__dirname, '..');
 const HOOK = path.join(ROOT, 'hooks', 'send-event.cjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));

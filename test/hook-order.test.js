@@ -11,7 +11,7 @@ const http = require('http');
 const { spawn } = require('child_process');
 const { signedHeaders } = require('../lib/hook-auth');
 
-const PORT = 4394;
+const PORT = Number(process.env.OFFICE_TEST_PORT) || 4394; // parallel worktrees each set their own
 const ROOT = path.join(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-order-'));
 const env = {
@@ -163,5 +163,5 @@ test('a second server on the same port exits with code 1 and a clear message', a
   child.stderr.on('data', d => { err += d; });
   const code = await new Promise(resolve => child.on('exit', resolve));
   assert.strictEqual(code, 1);
-  assert.match(err, /4394/);
+  assert.match(err, new RegExp(String(PORT)));
 });
