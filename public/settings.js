@@ -106,6 +106,27 @@ function checksHtml(r) {
 const doctorButton = () => `<button class="btn" type="button" data-act="doctor" ${doctorBusy ? 'disabled' : ''}>${esc(t(doctorBusy ? 'AgentOffice.Setup.Doctor.Running' : 'AgentOffice.Setup.Doctor.Run'))}</button>`;
 const declinedHas = id => !!(config && config.declined.includes(id)) || !!(report && report.checks.some(c => c.id === id && c.declined));
 const declineButton = id => `<button class="btn" type="button" data-act="decline" data-id="${id}" data-on="${declinedHas(id) ? '0' : '1'}">${esc(t(declinedHas(id) ? 'AgentOffice.Setup.Undecline' : 'AgentOffice.Setup.Decline'))}</button>`;
+// Time zone picker: every IANA zone the browser knows, labelled with its current UTC offset and
+// sorted by it. The selected zone is kept even if this browser does not list it.
+function utcOffsetMinutes(tz, at) {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }).formatToParts(at).find(p => p.type === 'timeZoneName');
+    const m = /GMT([+-])(\d{2}):(\d{2})/.exec(part ? part.value : '');
+    return m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+  } catch { return 0; }
+}
+function timezoneOptions(selected) {
+  let zones = [];
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch { /* older browser: only the selected zone */ }
+  if (!zones.includes('UTC')) zones.push('UTC');
+  if (selected && !zones.includes(selected)) zones.push(selected);
+  const at = new Date();
+  const label = min => `UTC${min < 0 ? '-' : '+'}${String(Math.floor(Math.abs(min) / 60)).padStart(2, '0')}:${String(Math.abs(min) % 60).padStart(2, '0')}`;
+  return zones.map(tz => ({ tz, min: utcOffsetMinutes(tz, at) }))
+    .sort((a, b) => a.min - b.min || a.tz.localeCompare(b.tz))
+    .map(z => `<option value="${esc(z.tz)}"${z.tz === selected ? ' selected' : ''}>(${label(z.min)}) ${esc(z.tz)}</option>`).join('');
+}
+
 const approvalButton = scope => `<button class="btn" type="button" data-act="approval" data-scope="${scope}">${esc(t('AgentOffice.Setup.Approval.Allow'))}</button>`;
 const approvalHtml = scope => (approval && approval.scope === scope
   ? `<p class="set-code">${esc(t('AgentOffice.Setup.Approval.Code', { code: approval.code, time: timeText(approval.expiresAt) }))}</p>` : '');
@@ -158,7 +179,7 @@ function renderStep() {
         <p class="mono small">${esc(t('AgentOffice.Setup.Tz.Current', { tz: config.timezone || 'Asia/Bangkok' }))}</p>
         ${config.timezoneFromEnv ? `<p class="muted small">${esc(t('AgentOffice.Setup.Tz.FromEnv'))}</p>` : `
         <label class="set-field"><span>${esc(t('AgentOffice.Setup.Tz.Label'))}</span>
-          <input id="tz-input" class="mono" value="${esc(config.configTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || '')}" placeholder="Asia/Bangkok" maxlength="64"></label>
+          <select id="tz-input" class="mono">${timezoneOptions(config.configTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Bangkok')}</select></label>
         <div class="set-row"><button class="btn primary" type="button" data-act="tz-save">${esc(t('AgentOffice.Setup.Save'))}</button></div>`}`;
     }
   } else if (id === 'sources') {
