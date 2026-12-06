@@ -40,3 +40,28 @@
 .ap-set-preview img { width: 36px; height: 48px; object-fit: contain; }
 .ap-set-name { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ap-set .btn { align-self: flex-start; }
+.ap-set-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ap-set-license, .ap-set-bad { overflow-wrap: anywhere; }
+
+/* Upload a character set: picked files per character, 14 pose cells and two animations each. */
+.ap-up-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ap-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--outline); flex: 1 1 200px; }
+.ap-field input {
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--lowest); color: var(--text); font: 13px var(--mono);
+}
+.ap-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.ap-up-chars { display: flex; flex-direction: column; gap: 10px; }
+.ap-up-char { border: 1px solid var(--line); border-radius: 10px; background: var(--low); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ap-up-char-head { display: flex; align-items: center; gap: 12px; }
+.ap-up-char-head .ap-set-name { flex: 1; min-width: 0; }
+.ap-up-anim { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.ap-up-anim img { width: 48px; height: 64px; object-fit: contain; }
+.ap-up-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.ap-up-cell {
+  margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--lowest); text-align: center;
+}
+.ap-up-cell img { width: 36px; height: 48px; object-fit: contain; }
+.ap-up-cell.missing img { opacity: .4; }
+.ap-set-actions .btn, .ap-up-row .btn { flex: none; white-space: nowrap; }
