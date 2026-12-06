@@ -1,0 +1,42 @@
+/* Giao diện (appearance) page: layout on top of style.css and the page frame of sources.css. */
+.ap-main { flex: 1; width: 100%; max-width: 1152px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.ap-tabs { align-self: flex-start; }
+.ap-tab { display: flex; flex-direction: column; gap: 12px; }
+.ap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.ap-wide { grid-column: 1 / -1; }
+@media (max-width: 860px) { .ap-grid { grid-template-columns: 1fr; } }
+.ap-card { padding: 16px; gap: 10px; }
+.ap-card .section-head { margin-top: 0; }
+.ap-card p { margin: 0; }
+
+.ap-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ap-table th { text-align: left; font: 500 11px var(--mono); color: var(--outline); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.ap-table td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
+.ap-table td:first-child { width: 45%; }
+.ap-pick { display: flex; align-items: center; gap: 8px; }
+.ap-pick select {
+  flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--lowest); color: var(--text); font: 13px var(--font);
+}
+.ap-thumb { width: 30px; height: 40px; object-fit: contain; flex: none; }
+
+.ap-pool { display: flex; flex-wrap: wrap; gap: 8px; }
+.ap-pool-item {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--low); font-size: 12px;
+}
+.ap-pool-item:has(input:checked) { border-color: var(--primary); background: var(--high); }
+.ap-pool-item.gone { opacity: .6; }
+.ap-foot { display: flex; justify-content: flex-end; }
+
+.ap-sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.ap-set {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--low);
+}
+.ap-set.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.ap-set.bad { opacity: .65; }
+.ap-set-preview { display: flex; gap: 2px; min-height: 52px; align-items: flex-end; }
+.ap-set-preview img { width: 36px; height: 48px; object-fit: contain; }
+.ap-set-name { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ap-set .btn { align-self: flex-start; }

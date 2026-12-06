@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Appearance.DocTitle">Giao diện · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/sources.css">
+<link rel="stylesheet" href="/appearance.css">
+</head>
+<body>
+<div class="src-app">
+  <header class="topbar src-top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" data-i18n="AgentOffice.Appearance.Subtitle">Tùy biến nhân vật và giao diện văn phòng</div>
+      </div>
+    </div>
+    <nav class="chips src-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <a class="chip" href="/"><span aria-hidden="true">▦</span><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+      <a class="chip" href="/tasks.html"><span aria-hidden="true">☑</span><span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <a class="chip" href="/sources.html"><span aria-hidden="true">⌘</span><span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+      <span class="chip active" aria-current="page"><span aria-hidden="true">🎭</span><span data-i18n="AgentOffice.Appearance.Title">Giao diện</span></span>
+    </nav>
+    <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
+    <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
+  </header>
+
+  <main class="ap-main">
+    <nav class="tabs ap-tabs" role="tablist">
+      <button class="active" type="button" role="tab" aria-selected="true" data-tab="characters" data-i18n="AgentOffice.Appearance.Tab.Characters">Nhân vật</button>
+    </nav>
+
+    <section class="ap-tab" id="tab-characters">
+      <div class="muted small" id="ap-note" aria-live="polite" data-i18n="AgentOffice.Appearance.Loading">Đang tải…</div>
+      <div class="card ap-card">
+        <div class="section-head"><span data-i18n="AgentOffice.Appearance.Set.Title">Bộ nhân vật</span></div>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Set.Note">Mỗi bộ là cả một dàn nhân vật. Mọi agent mặc nhân vật của bộ đang dùng; bảng bên dưới gán nhân vật trong bộ đó.</p>
+        <div class="ap-sets" id="ap-sets" role="list"></div>
+        <p class="muted small" id="ap-set-note" hidden></p>
+      </div>
+      <div class="ap-grid">
+        <div class="card ap-card">
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Types.Title">Theo loại subagent</span></div>
+          <p class="muted small" data-i18n="AgentOffice.Appearance.Types.Note">Các loại đã xuất hiện từ khi office khởi động, cùng các loại đã gán.</p>
+          <table class="ap-table">
+            <thead><tr><th data-i18n="AgentOffice.Appearance.Col.Type">Loại</th><th data-i18n="AgentOffice.Appearance.Col.Character">Nhân vật</th></tr></thead>
+            <tbody id="ap-types"></tbody>
+          </table>
+        </div>
+        <div class="card ap-card">
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Providers.Title">Theo provider</span></div>
+          <table class="ap-table">
+            <thead><tr><th data-i18n="AgentOffice.Appearance.Col.Provider">Provider</th><th data-i18n="AgentOffice.Appearance.Col.Character">Nhân vật</th></tr></thead>
+            <tbody id="ap-providers"></tbody>
+          </table>
+        </div>
+        <div class="card ap-card ap-wide">
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Pools.Coordinator">Pool cho điều phối</span></div>
+          <div class="ap-pool" id="ap-pool-coordinator"></div>
+          <div class="section-head"><span data-i18n="AgentOffice.Appearance.Pools.Subagent">Pool cho subagent</span></div>
+          <div class="ap-pool" id="ap-pool-subagent"></div>
+          <p class="muted small" data-i18n="AgentOffice.Appearance.Pools.Note">Agent chưa được gán lấy một nhân vật trong pool, theo phiên (điều phối) hoặc theo loại (subagent). Pool trống thì là robot.</p>
+        </div>
+      </div>
+      <div class="ap-foot">
+        <button class="btn danger" id="ap-reset" type="button" data-i18n="AgentOffice.Appearance.Reset">Đặt lại mặc định</button>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/appearance.js"></script>
+</body>
+</html>

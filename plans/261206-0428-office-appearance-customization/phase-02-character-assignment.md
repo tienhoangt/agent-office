@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Gán nhân vật theo phiên, loại, provider"
-status: todo
+status: done
 priority: P2
 effort: "1-1.5d"
 dependencies: [1]
@@ -65,3 +65,35 @@ Chủ nhân chọn được nhân vật cho từng phiên, từng loại subagen
 
 - **[Red Team]** Rủi ro: `resolveCharacter` chạy cho mọi agent ở mỗi broadcast. Chi phí là vài lookup trên mỗi agent, không có I/O. Kiểm tra lại bằng `/debug/perf`.
 - Rollback: gỡ action và khóa `assign`; client tự dùng cách chọn theo hash khi không có `appearance`.
+
+## Kết quả khi làm (2026-12-06)
+
+**Quyết định của chủ nhân giữa phase (2026-12-06): một "bộ nhân vật" là cả một dàn nhân vật.** Các nhân vật gốc (`femaleAdventurer`, `femalePerson`, `maleAdventurer`, `malePerson`, `robot`, `zombie`) cùng nhau là bộ gốc `default`; sau này chủ nhân thêm bộ khác (ví dụ `giangho`). Bộ đồ đạc và bộ emote giữ nguyên (một bộ = đủ các slot); ba loại chọn độc lập. Áp dụng ngay trong phase này:
+- Bộ nhân vật người dùng nằm ở `data/assets/characters/<bộ>/<nhân vật>/<pose>.png` (sâu hơn bố cục phase 1 một mức), `manifest.json` (`name`, `license`) đặt cạnh các thư mục nhân vật. Quota đếm theo bộ. Mỗi nhân vật vẫn cần `idle/back/think/talk`; bộ hợp lệ khi có ít nhất một nhân vật hợp lệ; nhân vật hỏng được liệt kê kèm lý do và không được phục vụ. URL: `/user-assets/characters/<bộ>/<nhân vật>/<pose>.png?v=...`.
+- Cấu hình có `characterSet` (mặc định `default`). Mọi gán (`byType`, `byProvider`, `bySession`, hai pool) là id nhân vật **trong bộ đang dùng**. Id không có trong bộ thì rơi xuống mức kế; pool không còn nhân vật nào của bộ thì hash (ổn định theo phiên/loại) trên mọi nhân vật của bộ, nên ai cũng mặc nhân vật của bộ đang dùng. Robot của intake-scheduler: `robot` của bộ nếu có, không thì lấy từ pool subagent.
+- Bộ đã chọn bị xóa hoặc hỏng: hiện bộ `default` (cấu hình vẫn giữ lựa chọn để bộ quay lại thì dùng tiếp).
+- **Phase 3 (upload) và phase 5 (xuất/nhập) phải theo bố cục bộ này.**
+
+**Đã làm**
+- `lib/appearance.js`:
+  - Tên: `userPackNameOk` (bộ/pack: chữ thường, không tên thiết bị, không phải `default`), `charIdOk` (nhân vật: chữ hoa/thường, số, gạch nối, không tên thiết bị, để chép được `malePerson` của bộ gốc).
+  - Danh mục: bộ gốc `default` (6 nhân vật, URL tĩnh); `scanSet` quét bộ người dùng hai mức (bỏ symlink/junction ở mọi mức, chờ file đang chép); `scanPack` cho đồ đạc/emote; route `/user-assets/` tra đúng chữ hoa/thường theo danh mục.
+  - Chọn nhân vật: `activeSet`, `resolveCharacter(a, cfg, chars)` thuần (bySession theo `sessionKey` cho điều phối → byType cho subagent → byProvider theo `providerOf(a)` → hash trong pool, cùng `hashOf` với trang), `schedulerCharacter`. `snapshot()` trả thêm `characterSet` và `scheduler`, và `assign` cho mọi agent của `ctx.list()` (bộ đang hiện chỉ tính lại khi cấu hình hoặc danh mục đổi; ~19 µs/snapshot với 60 agent).
+  - Action: `/appearance/character` `{scope, key, pack|null}`, `/appearance/pool` `{pool, pack, on}`, `/appearance/character-set` `{set}`, `/appearance/characters/reset`. Mọi ghi đi qua `updateConfig` (đọc-sửa-ghi trong khóa ghi, `sanitizeAppearance` nghiêm, `.bak`, `rev++`). `/appearance/config` trả thêm `types`.
+- `public/app.js`: `charOf` đọc `appearance.assign`, giữ `lastAppearance`; `rev` đổi thì tải `/appearance/packs` (header token, cả `?snapshot`), lỗi thì thử lại sau 10 s. `spriteUrl` tra trong bộ đang hiện và luôn trả URL dùng được (bộ đang hiện → file bộ gốc → robot bộ gốc). Robot intake-scheduler theo `appearance.scheduler`. Preload qua một `Set`. `renderMap` đổi `p.char` tại chỗ (`p.pose = null` rồi `setPose`). Avatar chat dùng agent sống. Nút 🎭 trong panel chi tiết mở hộp chọn (lưới ảnh `idle` các nhân vật của bộ đang dùng; "Áp cho phiên này" / "Áp cho mọi `<type>`" / "Áp cho mọi lời gọi `<provider>`"; "Bỏ gán").
+- `public/appearance.{html,js,css}`: tab "Nhân vật": chọn bộ ở trên cùng (mỗi bộ xem trước vài nhân vật, số nhân vật, lý do nếu không dùng được), rồi bảng loại, bảng provider, bật/tắt từng nhân vật trong hai pool, "Đặt lại mặc định"; topbar giống `sources.html`; chỉ `textContent`/`createElement`; cập nhật trực tiếp qua `/events`.
+- 46 khóa `AgentOffice.Appearance.*` trong cả ba file locale; README (tính năng và bố cục `data/assets`), `docs/labels-i18n.md` (thêm `appearance.html`).
+
+**Test**: `test/appearance.test.js` 25 test. Các test danh mục, quota, link và server thật của phase 1 được viết lại theo bố cục bộ (contract đổi có chủ đích theo quyết định trên); snapshot nay có `characterSet`, `scheduler`. Test mới: resolver (agy là robot, hai máy cùng `session_id`, `byProvider.codex`, nhân vật bộ thiếu rơi xuống mức kế, hash khớp trang, đổi bộ thì ai cũng mặc nhân vật bộ mới, scheduler), `activeSet`, action từ chối key/pack/bộ xấu (kể cả `__proto__`, provider lạ), `null` xóa, ghi đồng thời không mất, pool, reset, đổi bộ qua action thật trên server (cần page token), trang không dùng HTML và đủ khóa. `OFFICE_TEST_PORT=4410 npm test`: 117/117.
+
+**Kiểm tra thật trên máy (server tạm cổng 4410, Chrome headless qua DevTools cổng 4411)**: `npm run demo` vào server tạm, gán `tester` → `zombie`: 6 tester đang làm việc đổi trong snapshot kế tiếp. Trên trang: tester đổi sprite tại chỗ ở cả hai tab; điều phối đổi ngay khi bấm "Áp cho phiên này"; loại `<img src=x onerror=...>` và tên bộ `Giang hồ <b>x</b>` hiện dạng chữ. Thả bộ `giangho` (2 nhân vật, không có robot), bấm "Dùng bộ này": mọi agent và robot intake-scheduler mặc nhân vật `giangho`, hộp chọn chỉ liệt kê nhân vật của bộ. Xóa thư mục bộ: về bộ `default`, gán theo phiên còn nguyên, không ảnh vỡ, vòng khung hình chạy tiếp, không lỗi console. Khởi động lại server: lựa chọn còn nguyên.
+
+**Quyết định khác**
+- Pool, đổi bộ và đặt lại cần action riêng (phase chỉ nêu `/appearance/character`). Đặt lại đưa cả bộ và mọi gán (kể cả theo phiên) về mặc định, có hộp xác nhận nói rõ.
+- Action chỉ nhận nhân vật của bộ đang dùng và bộ hợp lệ; gỡ khỏi pool nhận cả nhân vật bộ không còn. File cấu hình chỉ kiểm tra dạng id (bộ thả vào lúc office tắt không bị xóa khỏi cấu hình).
+- Pool là danh sách chung (không theo bộ); phần không có trong bộ đang dùng bị bỏ qua.
+- Mỗi agent một phạm vi trong hộp chọn: điều phối → phiên; lời gọi gemini/agy/codex → provider; subagent khác → loại.
+- "Loại đã từng xuất hiện" lấy từ agent có mặt kể từ lúc server chạy (log không lưu loại), cộng các loại đã gán.
+- Không thêm tab vào thanh điều hướng các trang khác (trang Thiết lập của plan mở rộng tính năng sẽ trỏ tới `appearance.html`).
+
+**Còn lại trên máy thật**: không.

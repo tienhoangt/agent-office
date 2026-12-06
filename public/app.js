@@ -375,8 +375,8 @@ DEPT.forEach((D, k) => {
 const schedEl = document.createElement('div');
 schedEl.className = 'person sched sit sit-desk';
 schedEl.innerHTML = `
-  <div class="pill"><img alt="" src="/assets/emotes/exclamation.png"><span></span></div>
-  <div class="sprite"><img alt="intake-scheduler" src="/assets/characters/robot/back.png"></div>
+  <div class="pill"><img alt=""><span></span></div>
+  <div class="sprite"><img alt="intake-scheduler"></div>
   <div class="tag"><i class="dot"></i><span class="name">${esc(t('AgentOffice.Map.Scheduler'))}</span></div>`;
 schedEl.style.transform = `translate(${INFO_DESK.x - 21}px, ${INFO_DESK.y + 30 - 56}px)`;
 schedEl.style.zIndex = String(INFO_DESK.y + 30);
@@ -408,16 +408,80 @@ function hashOf(text) {
   for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return h;
 }
+const BUILTIN_CHARS = new Set([...COORD_CHARS, ...SUB_CHARS, 'robot']);
+const DEFAULT_SET = 'default';
+
+// A character pack is a set (a whole cast); the server picks the character of the active set each
+// agent wears (snapshot appearance.assign, appearance.scheduler) and the page only shows it.
+// lastAppearance is the last snapshot that had the key, so a snapshot without it (the module
+// failed) keeps everyone's look. Without any, the old hash choice is the fallback.
+let lastAppearance = null;
+let charPacks = null;   // characters of the shown set: id -> catalog entry; null until the catalog arrives
+let charPacksSet = null; // id of the set charPacks belongs to
+let packsRev = null;    // appearance.rev the catalog was asked for
+const shownSet = () => (lastAppearance && typeof lastAppearance.characterSet === 'string' ? lastAppearance.characterSet : DEFAULT_SET);
 function charOf(a) {
+  const assign = lastAppearance && lastAppearance.assign;
+  if (assign && a.id && Object.hasOwn(assign, a.id) && typeof assign[a.id] === 'string') return assign[a.id];
   if (isOtherCli(a)) return 'robot';
   if (a.kind === 'claude') return COORD_CHARS[hashOf(a.sessionId) % COORD_CHARS.length];
   if (a.type === 'workflow-subagent' || a.external) return 'robot'; // workflow agents, Gemini/agy CLI calls
   return SUB_CHARS[hashOf(a.type) % SUB_CHARS.length];
 }
-const spriteUrl = (ch, pose) => `/assets/characters/${ch}/${pose}.png`;
-const emoteUrl = name => `/assets/emotes/${name}.png`;
-for (const ch of new Set([...COORD_CHARS, ...SUB_CHARS, 'robot'])) for (const p of POSES) new Image().src = spriteUrl(ch, p);
-for (const e of EMOTES) new Image().src = emoteUrl(e);
+const schedChar = () => (lastAppearance && typeof lastAppearance.scheduler === 'string' ? lastAppearance.scheduler : 'robot');
+// Always a URL that loads: the shown set's (versioned) URL, a file of the default set, or the
+// default set's robot when the character is gone, invalid or the catalog has not arrived yet.
+function spriteUrl(ch, pose) {
+  const p = POSES.includes(pose) ? pose : 'idle';
+  const e = charPacks && charPacksSet === shownSet() && Object.hasOwn(charPacks, ch) ? charPacks[ch] : null;
+  if (e && e.valid && e.urls && typeof e.urls[p] === 'string') return e.urls[p];
+  if (!e && shownSet() === DEFAULT_SET && BUILTIN_CHARS.has(ch)) return `/assets/characters/${ch}/${p}.png`;
+  return `/assets/characters/robot/${p}.png`;
+}
+const emoteUrl = name => `/assets/emotes/${EMOTES.includes(name) ? name : 'exclamation'}.png`;
+// Each URL is preloaded once per page.
+const preloaded = new Set();
+function preload(url) {
+  if (preloaded.has(url)) return;
+  preloaded.add(url);
+  new Image().src = url;
+}
+for (const ch of BUILTIN_CHARS) for (const p of POSES) preload(spriteUrl(ch, p));
+for (const e of EMOTES) preload(emoteUrl(e));
+schedEl.querySelector('.pill img').src = emoteUrl('exclamation');
+schedEl.querySelector('.sprite img').src = spriteUrl(schedChar(), 'back');
+// After a catalog change: the characters worn now plus the selected agent's.
+function preloadWorn() {
+  const worn = new Set(Object.values((lastAppearance && lastAppearance.assign) || {}));
+  worn.add(schedChar());
+  const sel = selectedId && (state.agents || []).find(a => a.id === selectedId);
+  if (sel) worn.add(charOf(sel));
+  for (const ch of worn) for (const p of POSES) preload(spriteUrl(ch, p));
+}
+// Called with every snapshot. A new rev means the config or the catalog changed: fetch the catalog
+// (page token), then redraw every sprite since a character's URLs may have changed under the same id.
+function takeAppearance(s) {
+  if (s && s.appearance && typeof s.appearance === 'object') lastAppearance = s.appearance;
+  const rev = lastAppearance ? lastAppearance.rev : null;
+  if (rev === null || rev === packsRev) return;
+  packsRev = rev;
+  loadPacks(rev).catch(() => { setTimeout(() => { if (packsRev === rev) packsRev = null; }, 10000); }); // retried with a later snapshot
+}
+function loadPacks(rev) {
+  return getJson('/appearance/packs').then(r => {
+    if (packsRev !== rev) return; // a newer rev is already loading
+    const want = shownSet();
+    const set = (r.packs || []).find(e => e && e.kind === 'characters' && e.id === want && e.valid && Array.isArray(e.characters));
+    const map = Object.create(null);
+    for (const c of (set && set.characters) || []) if (c && typeof c.id === 'string') map[c.id] = c;
+    charPacks = map;
+    charPacksSet = want;
+    preloadWorn();
+    for (const p of people.values()) { p.pose = null; setPose(p, 'idle'); }
+    renderCharDialog();
+    scheduleRender();
+  });
+}
 
 const people = new Map(); // agent id -> person view
 
@@ -546,6 +610,9 @@ function select(id) {
 const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 
 function renderInfoRoom() {
+  const schedImg = schedEl.querySelector('.sprite img');
+  const schedSrc = spriteUrl(schedChar(), 'back');
+  if (schedImg.getAttribute('src') !== schedSrc) schedImg.src = schedSrc;
   setText(infoBadge, t('AgentOffice.Info.Schedule', { n: sched.interval || 30 }));
   for (const c of sched.channels) {
     const el = chanEls.get(c.key);
@@ -604,6 +671,9 @@ function renderMap(agents, lounge, states) {
     seen.add(a.id);
     const p = people.get(a.id) || createPerson(a);
     const st = states.get(a.id);
+    // A new pick (or a pack gone) changes the look in place; the frame clock sets the pose again.
+    const ch = charOf(a);
+    if (ch !== p.char) { p.char = ch; p.pose = null; setPose(p, 'idle'); }
     p.agent = a;
     p.state = st;
     const to = targetOf(a, lounge.get(a.id));
@@ -907,7 +977,7 @@ function renderLog(entries, limit = 80) {
 }
 
 function renderSchedDetail(agents, lounge, states) {
-  $('d-avatar').src = spriteUrl('robot', 'idle');
+  $('d-avatar').src = spriteUrl(schedChar(), 'idle');
   setText($('d-name'), 'intake-scheduler');
   setText($('d-model'), '');
   setText($('d-state'), sched.label);
@@ -955,6 +1025,7 @@ function renderDetail(agents, lounge, states) {
   $('log-note').hidden = isSched;
   $('log-more').parentElement.hidden = isSched;
   $('rename-btn').hidden = !a || a.kind !== 'claude'; // subagents cannot be renamed
+  $('char-btn').hidden = !a; // the intake-scheduler is always the robot
   if (renaming && (!a || renaming !== a.id)) renaming = null;
   $('rename-row').hidden = !renaming;
   if (!renaming) $('rename-note').hidden = true;
@@ -1258,6 +1329,97 @@ $('rename-row').addEventListener('submit', async e => {
   }
 });
 
+// ---------- character picker ----------
+// Same rules as the server (lib/session-key.js, lib/appearance.js providerOf).
+const providerOfAgent = a => a.provider || (a.type === 'workflow-subagent' ? 'workflow' : a.external ? a.type : 'claude');
+function sessionKeyOf(a) {
+  const provider = a.provider || 'claude', machine = a.machine || 'local';
+  return provider === 'claude' && machine === 'local' ? `claude:${a.sessionId}` : `${provider}@${machine}:${a.sessionId}`;
+}
+// Where a pick applies: a coordinator's own session (agy opened in its own terminal included), every
+// call of a Gemini/agy/Codex CLI, or every subagent of a type.
+function charScopes(a) {
+  if (a.kind === 'claude') return [{ scope: 'session', key: sessionKeyOf(a), label: t('AgentOffice.Appearance.ForSession') }];
+  const provider = providerOfAgent(a);
+  if (['gemini', 'agy', 'codex'].includes(provider)) {
+    return [{ scope: 'provider', key: provider, label: t('AgentOffice.Appearance.ForProvider', { provider }) }];
+  }
+  return [{ scope: 'type', key: a.type, label: t('AgentOffice.Appearance.ForType', { type: a.type }) }];
+}
+let charPick = null; // open picker: { id, scope, key, chars: saved character config or null }
+const SCOPE_MAP = { session: 'bySession', type: 'byType', provider: 'byProvider' };
+const packLabel = e => (typeof e.name === 'string' && e.name ? e.name : e.id);
+function renderCharDialog() {
+  if (!charPick) return;
+  const a = (state.agents || []).find(x => x.id === charPick.id);
+  if (!a) { closeCharDialog(); return; }
+  setText($('char-who'), a.name);
+  const scopes = charScopes(a);
+  $('char-scopes').replaceChildren(...scopes.map(s => {
+    const label = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'radio', name: 'char-scope', checked: s.scope === charPick.scope });
+    input.addEventListener('change', () => { charPick.scope = s.scope; charPick.key = s.key; renderCharDialog(); });
+    label.append(input, document.createTextNode(` ${s.label}`));
+    return label;
+  }));
+  const current = charOf(a);
+  const map = charPick.chars && charPick.chars[SCOPE_MAP[charPick.scope]];
+  const picked = map && Object.hasOwn(map, charPick.key) ? map[charPick.key] : null;
+  $('char-clear').disabled = !picked;
+  if (!charPacks) { $('char-grid').replaceChildren(); setText($('char-note'), t('AgentOffice.Appearance.Loading')); return; }
+  const usable = Object.values(charPacks).filter(e => e.valid && e.urls && e.urls.idle);
+  $('char-grid').replaceChildren(...usable.map(e => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `char-opt${e.id === current ? ' current' : ''}${e.id === picked ? ' picked' : ''}`;
+    b.setAttribute('role', 'listitem');
+    b.title = e.license ? `${packLabel(e)} · ${e.license}` : packLabel(e);
+    const img = Object.assign(document.createElement('img'), { alt: '', src: spriteUrl(e.id, 'idle') });
+    const name = document.createElement('span');
+    name.textContent = packLabel(e);
+    b.append(img, name);
+    b.addEventListener('click', () => applyCharacter(e.id));
+    return b;
+  }));
+}
+async function applyCharacter(pack) {
+  if (!charPick) return;
+  const { scope, key } = charPick;
+  setText($('char-note'), t('AgentOffice.Appearance.Saving'));
+  try {
+    await postJson('/appearance/character', { scope, key, pack });
+    closeCharDialog(); // the broadcast that follows the action redraws the map
+  } catch (err) {
+    setText($('char-note'), t('AgentOffice.Appearance.Failed', { error: err.message }));
+  }
+}
+function closeCharDialog() {
+  charPick = null;
+  if ($('char-dialog').open) $('char-dialog').close();
+}
+$('char-btn').addEventListener('click', async () => {
+  const a = (state.agents || []).find(x => x.id === selectedId);
+  if (!a) return;
+  const [first] = charScopes(a);
+  charPick = { id: a.id, scope: first.scope, key: first.key, chars: null };
+  setText($('char-note'), '');
+  renderCharDialog();
+  if (!$('char-dialog').open) $('char-dialog').showModal();
+  const pick = charPick;
+  try {
+    const [cfg] = await Promise.all([getJson('/appearance/config'), charPacks ? null : loadPacks(packsRev)]);
+    if (charPick !== pick) return;
+    pick.chars = (cfg.config && cfg.config.characters) || {};
+    setText($('char-note'), '');
+  } catch (err) {
+    if (charPick === pick) setText($('char-note'), t('AgentOffice.Appearance.Failed', { error: err.message }));
+  }
+  renderCharDialog();
+});
+$('char-clear').addEventListener('click', () => applyCharacter(null));
+$('char-close').addEventListener('click', closeCharDialog);
+$('char-dialog').addEventListener('close', () => { charPick = null; });
+
 // ---------- Log tab ----------
 // Older lines of one agent read from the history ("load more"), merged with the live ones.
 let olderLog = null; // { agentId, items, next (cursor; null: nothing older), loading, error }
@@ -1483,7 +1645,7 @@ function renderChat() {
   if (!chat) return;
   const { live, recent, agents } = chatSessionInfo();
   const name = live ? live.name : recent ? recent.name : t('AgentOffice.Chat.SessionFallback');
-  $('chat-avatar').src = spriteUrl(charOf({ kind: 'claude', sessionId: chat.sessionId || chat.sessionKey }), 'talk');
+  $('chat-avatar').src = spriteUrl(charOf(live || { kind: 'claude', sessionId: chat.sessionId || chat.sessionKey }), 'talk');
   setText($('chat-title'), live
     ? t('AgentOffice.Chat.TitleLive', { name, where: live.dept !== null && live.dept !== undefined ? `P${live.dept + 1}` : t('AgentOffice.Room.Hall') })
     : t('AgentOffice.Chat.TitleLeft', { name }));
@@ -1679,6 +1841,7 @@ function renderAll() {
   renderMap(agents, lounge, states);
   renderDetail(agents, lounge, states);
   renderChat();
+  if (charPick && !agents.some(a => a.id === charPick.id)) closeCharDialog(); // the agent left
 }
 
 // Live updates render at most every 300 ms, and not at all while a dropdown is open: changing
@@ -1722,12 +1885,12 @@ fit();
 function connect() {
   const conn = $('conn');
   if (new URLSearchParams(location.search).has('snapshot')) {
-    fetch('/state').then(r => r.json()).then(s => { state = s; renderAll(); });
+    fetch('/state').then(r => r.json()).then(s => { state = s; takeAppearance(s); renderAll(); });
     return;
   }
   const es = new EventSource('/events');
   es.onopen = () => { conn.textContent = t('AgentOffice.Conn.Live'); conn.className = 'conn on'; connected = true; scheduleRender(); };
-  es.onmessage = e => { state = JSON.parse(e.data); scheduleRender(); };
+  es.onmessage = e => { state = JSON.parse(e.data); takeAppearance(state); scheduleRender(); };
   es.onerror = () => { conn.textContent = t('AgentOffice.Conn.Offline'); conn.className = 'conn off'; connected = false; scheduleRender(); };
 }
 connect();
