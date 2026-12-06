@@ -1192,3 +1192,422 @@ test('server: room colours re-hue the coordinator and its subagents; new names r
     await stopServer(child);
   }
 });
+
+// ---------- export and import ----------
+const crypto = require('crypto');
+const { monitorEventLoopDelay } = require('perf_hooks');
+const exportLook = (q = '') => appearance.gets['/appearance/export'](new URLSearchParams(q));
+const checkImport = bundle => appearance.actions['/appearance/import/check']({ bundle });
+const commitImport = body => appearance.actions['/appearance/import/commit'](body);
+const cancelImport = body => appearance.actions['/appearance/import/cancel'](body);
+const copyOf = v => JSON.parse(JSON.stringify(v)); // as if saved to a file and read back
+const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
+// Every file under root (relative posix path -> sha256); dot folders and upload marks are left
+// out unless `all`.
+function treeOf(root, { all = false } = {}) {
+  const out = {};
+  const walk = (dir, rel) => {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!all && d.name.startsWith('.')) continue;
+      const p = path.join(dir, d.name);
+      const r = rel ? `${rel}/${d.name}` : d.name;
+      if (d.isDirectory()) walk(p, r); else out[r] = sha(fs.readFileSync(p));
+    }
+  };
+  if (fs.existsSync(root)) walk(root, '');
+  return out;
+}
+const ls = dir => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+// A set with the four required poses for each character, as bundle assets.
+const bundleSet = (pack, chars, png = makePng({ w: 96, h: 128 })) => chars.flatMap(c => appearance.REQUIRED_POSES.map(p =>
+  ({ kind: 'characters', pack, file: `${c}/${p}.png`, data: png.toString('base64') })));
+const bundleOf = (assets, config = {}, extra = {}) => ({ format: 'claude-office-appearance', version: 1, config, assets, manifests: [], ...extra });
+
+// Office A: a cast with a manifest, a furniture pack and an emote pack, all in use.
+async function seedOffice(data) {
+  initModule(data);
+  const cast = path.join(data, 'assets', 'characters', 'cast');
+  writePack(path.join(cast, 'hero'), ['idle', 'back', 'think', 'talk', 'walk0', 'cheer0'], makePng({ w: 96, h: 128 }));
+  writePack(path.join(cast, 'Sage'), appearance.REQUIRED_POSES, makePng({ w: 48, h: 64 }));
+  writeOld(path.join(cast, 'manifest.json'), JSON.stringify({ name: 'Giang hồ', license: 'CC-BY 4.0 (Tác giả A)' }, null, 2));
+  writePack(path.join(data, 'assets', 'furniture', 'wood'), ['desk-coord', 'prop-plant'], makePng({ w: 64, h: 40 }));
+  writePack(path.join(data, 'assets', 'emotes', 'faces'), ['idea', 'star'], makePng({ w: 24, h: 24 }));
+  await appearance.rescan();
+  await appearance.updateConfig(next => {
+    next.characterSet = 'cast';
+    next.theme.furniture = 'wood';
+    next.theme.emotes = 'faces';
+    next.theme.preset = 'night';
+    next.rooms.dept0 = { name: 'Kho', color: '#112233' };
+    next.characters.byType.tester = 'Sage';
+    next.characters.bySession['claude:abc'] = 'hero';
+  });
+}
+
+test('export then import into an empty office gives the same config and the same files', async () => {
+  const A = mkTmp('office-app-ex-a-');
+  await seedOffice(A);
+  const bundle = await exportLook('sessions=0');
+  assert.strictEqual(bundle.format, 'claude-office-appearance');
+  assert.strictEqual(bundle.version, 1);
+  assert.ok(!Object.hasOwn(bundle.config.characters, 'bySession'), 'session picks stay home by default');
+  assert.deepStrictEqual(bundle.skipped, []);
+  assert.ok(!bundle.assets.some(a => a.pack === 'default'), 'the built-in set is never exported');
+  assert.deepStrictEqual(bundle.manifests, [{ kind: 'characters', pack: 'cast', data: { name: 'Giang hồ', license: 'CC-BY 4.0 (Tác giả A)' } }]);
+  assert.strictEqual((await exportLook('sessions=1')).config.characters.bySession['claude:abc'], 'hero');
+  const cfgA = JSON.parse(fs.readFileSync(path.join(A, 'appearance.json'), 'utf8'));
+  const filesA = treeOf(path.join(A, 'assets'));
+
+  const B = mkTmp('office-app-ex-b-');
+  initModule(B);
+  await appearance.rescan();
+  const checked = await checkImport(copyOf(bundle));
+  const s = checked.body;
+  assert.match(s.importId, /^[a-z0-9]{16}$/);
+  assert.deepStrictEqual([s.newCount, s.conflictCount], [3, 0]);
+  assert.deepStrictEqual(s.quota, { keep: true, overwrite: true });
+  assert.deepStrictEqual(s.warnings, []);
+  assert.deepStrictEqual(s.configChanges, ['characterSet', 'byType', 'rooms', 'theme']);
+  assert.strictEqual(s.packs.find(p => p.pack === 'cast').license, 'CC-BY 4.0 (Tác giả A)');
+  assert.deepStrictEqual(treeOf(path.join(B, 'assets'), { all: true }), {}, 'nothing written by the check');
+
+  const done = (await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' })).body;
+  assert.deepStrictEqual([done.imported, done.overwritten, done.kept, done.config], [3, 0, 0, true]);
+  assert.deepStrictEqual(treeOf(path.join(B, 'assets')), filesA, 'same PNGs and manifest.json, byte for byte');
+  const cfgB = JSON.parse(fs.readFileSync(path.join(B, 'appearance.json'), 'utf8'));
+  assert.deepStrictEqual(cfgB.characters.bySession, {}, 'no session picks came along');
+  delete cfgA.characters.bySession;
+  delete cfgB.characters.bySession;
+  assert.deepStrictEqual(cfgB, cfgA);
+  assert.strictEqual(appearance.snapshot().appearance.characterSet, 'cast', 'the imported set is in use at once');
+  assert.ok(appearance.getCatalog().filter(e => !e.builtin).every(e => e.valid && e.source === 'upload'));
+  // Held no more: the same id cannot be committed twice.
+  const again = await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' });
+  assert.strictEqual(again.status, 410);
+  assert.strictEqual(again.body.errorKey, 'AgentOffice.Appearance.Import.Error.Gone');
+});
+
+test('import: one fake PNG refuses the whole bundle at the check; nothing in data/ changes', async () => {
+  const data = mkTmp('office-app-im-bad-');
+  initModule(data);
+  writePack(path.join(data, 'assets', 'characters', 'mine', 'hero'));
+  await appearance.rescan();
+  await appearance.updateConfig(next => { next.rooms.hall.name = 'Sảnh'; });
+  const before = treeOf(data, { all: true });
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const assets = [...bundleSet('good', ['a']), ...bundleSet('bad', ['b'])];
+  assets[assets.length - 1].data = jpg.toString('base64');
+  await rejectsWith(checkImport(bundleOf(assets)), 'AgentOffice.Appearance.Error.BadPng');
+  const one = over => bundleOf([{ ...bundleSet('p', ['a'])[0], ...over }]);
+  const cases = [
+    [{ ...bundleOf([]), format: 'zip' }, 'AgentOffice.Appearance.Import.Error.Format'],
+    [{ ...bundleOf([]), version: 2 }, 'AgentOffice.Appearance.Import.Error.Format'],
+    [one({ pack: '../x' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ file: '../../server.js' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ file: 'a/../../idle.png' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ file: 'idle.png' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ kind: 'sounds' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ pack: 'Default' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ pack: 'default' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ pack: 'nul' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ file: 'con/idle.png' }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [one({ data: makePng({ w: 1024, h: 1024 }).toString('base64') }), 'AgentOffice.Appearance.Error.BadPng'],
+    [one({ data: 'not base64!' }), 'AgentOffice.Appearance.Error.BadPng'],
+    [bundleOf([...bundleSet('p', ['a']), bundleSet('p', ['a'])[0]]), 'AgentOffice.Appearance.Import.Error.Item'],
+    [bundleOf(bundleSet('p', ['a']).slice(1)), 'AgentOffice.Appearance.Error.MissingPose'],
+    [bundleOf([...bundleSet('p', ['hero']), ...bundleSet('p', ['Hero'])]), 'AgentOffice.Appearance.Error.CaseClash'],
+    [bundleOf(bundleSet('p', ['a']), { characters: { byType: { tester: 'con' } } }), 'AgentOffice.Appearance.Import.Error.Config'],
+    [bundleOf(bundleSet('p', ['a']), {}, { manifests: [{ kind: 'characters', pack: 'other', data: { name: 'x' } }] }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [bundleOf(bundleSet('p', ['a']), {}, { manifests: [{ kind: 'characters', pack: 'p', data: { name: 'x', script: 'y' } }] }), 'AgentOffice.Appearance.Import.Error.Item'],
+    [bundleOf(bundleSet('p', ['a']), {}, { manifests: [{ kind: 'characters', pack: 'p', data: { license: 'x'.repeat(5000) } }] }), 'AgentOffice.Appearance.Import.Error.Item'],
+  ];
+  for (const [bundle, key] of cases) await rejectsWith(checkImport(bundle), key, JSON.stringify(bundle).slice(0, 200));
+  assert.deepStrictEqual(treeOf(data, { all: true }), before, 'data/ untouched');
+  // A refused check holds nothing: the next one goes through.
+  assert.ok((await checkImport(bundleOf(bundleSet('fine', ['a'])))).body.importId);
+});
+
+test('import merges: sets the bundle lacks stay; keep leaves a same-name set alone; overwrite moves it to .bak', async () => {
+  const data = mkTmp('office-app-im-merge-');
+  initModule(data);
+  const chars = path.join(data, 'assets', 'characters');
+  writePack(path.join(chars, 'a', 'hero'));
+  writePack(path.join(chars, 'b', 'hero'));
+  await appearance.rescan();
+
+  let s = (await checkImport(bundleOf(bundleSet('c', ['ninja'])))).body;
+  await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' });
+  assert.deepStrictEqual(ls(chars).filter(n => !n.startsWith('.')), ['a', 'b', 'c']);
+
+  // b again, with another character: keep leaves the local b exactly as it was.
+  const bFiles = treeOf(path.join(chars, 'b'));
+  const other = makePng({ w: 40, h: 40 });
+  s = (await checkImport(bundleOf([...bundleSet('b', ['monk'], other), ...bundleSet('d', ['monk'], other)]))).body;
+  assert.deepStrictEqual([s.newCount, s.conflictCount], [1, 1]);
+  assert.strictEqual(s.packs.find(p => p.pack === 'b').conflict, true);
+  const kept = (await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'assets' })).body;
+  assert.deepStrictEqual([kept.imported, kept.kept], [1, 1]);
+  assert.deepStrictEqual(treeOf(path.join(chars, 'b')), bFiles, 'keep: not overwritten');
+  assert.deepStrictEqual(ls(chars).filter(n => !n.startsWith('.')), ['a', 'b', 'c', 'd']);
+
+  // Overwrite: the old b is kept under data/assets/.bak/<importId>/characters/b.
+  s = (await checkImport(bundleOf(bundleSet('b', ['monk'], other)))).body;
+  const over = (await commitImport({ importId: s.importId, onConflict: 'overwrite', scope: 'assets' })).body;
+  assert.deepStrictEqual([over.imported, over.overwritten], [1, 1]);
+  assert.deepStrictEqual(ls(path.join(chars, 'b')), ['.uploaded', 'monk']);
+  assert.deepStrictEqual(treeOf(path.join(data, 'assets', '.bak', s.importId, 'characters', 'b')), bFiles);
+  assert.deepStrictEqual(ls(chars).filter(n => n.startsWith('.')), [], 'no import folders left');
+  assert.ok(appearance.getCatalog().filter(e => !e.builtin).every(e => e.valid));
+
+  // Only the three newest .bak folders are kept.
+  const ids = [s.importId];
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, 30)); // distinct folder times
+    const next = (await checkImport(bundleOf(bundleSet('b', ['monk'], makePng({ w: 41 + i, h: 40 }))))).body;
+    await commitImport({ importId: next.importId, onConflict: 'overwrite', scope: 'assets' });
+    ids.push(next.importId);
+  }
+  assert.deepStrictEqual(ls(path.join(data, 'assets', '.bak')), ids.slice(1).sort());
+});
+
+test('import scope assets keeps appearance.json byte for byte; scope all keeps this machine\'s bySession', async () => {
+  const data = mkTmp('office-app-im-scope-');
+  initModule(data);
+  await appearance.rescan();
+  await appearance.updateConfig(next => { next.characters.bySession['claude:here'] = 'robot'; next.rooms.hall.name = 'Nhà'; });
+  await appearance.updateConfig(next => { next.rooms.dept1.name = 'Hai'; });
+  const file = path.join(data, 'appearance.json');
+  const before = fs.readFileSync(file);
+  const bakBefore = fs.readFileSync(`${file}.bak`);
+  const config = { rooms: { hall: { name: 'Sảnh khác' } }, theme: { preset: 'light' } };
+  let s = (await checkImport(bundleOf(bundleSet('only', ['a']), config))).body;
+  assert.ok(s.configChanges.includes('rooms') && !s.configChanges.includes('bySession'));
+  const r = (await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'assets' })).body;
+  assert.strictEqual(r.config, false);
+  assert.ok(fs.readFileSync(file).equals(before), 'appearance.json unchanged');
+  assert.ok(fs.readFileSync(`${file}.bak`).equals(bakBefore), 'and no new .bak for it');
+  assert.ok(ls(path.join(data, 'assets', 'characters')).includes('only'));
+
+  s = (await checkImport(bundleOf(bundleSet('only2', ['a']), config))).body;
+  await commitImport({ importId: s.importId, onConflict: 'keep' }); // scope defaults to all
+  const cfg = appearance.getConfig();
+  assert.strictEqual(cfg.rooms.hall.name, 'Sảnh khác');
+  assert.strictEqual(cfg.rooms.dept1.name, null, 'the bundle config replaces this one');
+  assert.strictEqual(cfg.theme.preset, 'light');
+  assert.deepStrictEqual({ ...cfg.characters.bySession }, { 'claude:here': 'robot' }, 'kept from this machine');
+  assert.ok(fs.readFileSync(`${file}.bak`).equals(before), 'the config before the import is the .bak');
+
+  // A bundle that carries bySession replaces it.
+  s = (await checkImport(bundleOf([], { characters: { bySession: { 'gemini@laptop:x': 'zombie' } } }))).body;
+  assert.ok(s.hasSessions && s.configChanges.includes('bySession'));
+  await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' });
+  assert.deepStrictEqual({ ...appearance.getConfig().characters.bySession }, { 'gemini@laptop:x': 'zombie' });
+  await rejectsWith(commitImport({ importId: 'x', onConflict: 'merge', scope: 'all' }), 'AgentOffice.Appearance.Import.Error.Choice');
+  await rejectsWith(commitImport({ importId: 'x', onConflict: 'keep', scope: 'config' }), 'AgentOffice.Appearance.Import.Error.Choice');
+});
+
+test('import: a rename held forever on the second set undoes the first; held twice then free goes through', async () => {
+  const data = mkTmp('office-app-im-busy-');
+  initModule(data);
+  const chars = path.join(data, 'assets', 'characters');
+  writePack(path.join(chars, 'bb-two', 'old'));
+  await appearance.rescan();
+  await appearance.updateConfig(next => { next.rooms.hall.name = 'Trước'; });
+  const cfgFile = path.join(data, 'appearance.json');
+  const cfgBefore = fs.readFileSync(cfgFile);
+  const before = treeOf(path.join(data, 'assets'));
+  const bundle = bundleOf([...bundleSet('aa-one', ['hero']), ...bundleSet('bb-two', ['hero'])], { rooms: { hall: { name: 'Sau' } } });
+  const realRename = fs.promises.rename;
+  const busy = () => Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+  try {
+    const s = (await checkImport(copyOf(bundle))).body;
+    fs.promises.rename = async (a, b) => { if (path.basename(a).endsWith('-bb-two')) throw busy(); return realRename(a, b); };
+    await rejectsWith(commitImport({ importId: s.importId, onConflict: 'overwrite', scope: 'all' }), 'AgentOffice.Appearance.Error.Busy');
+    fs.promises.rename = realRename;
+    assert.deepStrictEqual(ls(chars), ['bb-two'], 'aa-one undone, bb-two back, no import folders');
+    assert.deepStrictEqual(treeOf(path.join(data, 'assets')), before);
+    assert.ok(fs.readFileSync(cfgFile).equals(cfgBefore), 'appearance.json unchanged');
+    assert.deepStrictEqual(ls(path.join(data, 'assets', '.bak')), [], 'nothing left in .bak');
+    await appearance.rescan();
+    assert.deepStrictEqual(appearance.getCatalog().filter(e => !e.builtin).map(e => [e.id, e.valid]), [['bb-two', true]]);
+
+    // The bundle is still held: close Explorer, retry. Busy twice, then free.
+    let fails = 2;
+    fs.promises.rename = async (a, b) => { if (fails > 0) { fails--; throw busy(); } return realRename(a, b); };
+    const done = (await commitImport({ importId: s.importId, onConflict: 'overwrite', scope: 'all' })).body;
+    assert.strictEqual(fails, 0);
+    assert.deepStrictEqual([done.imported, done.overwritten], [2, 1]);
+    assert.deepStrictEqual(ls(chars), ['aa-one', 'bb-two']);
+    assert.strictEqual(appearance.getConfig().rooms.hall.name, 'Sau');
+  } finally {
+    fs.promises.rename = realRename;
+  }
+});
+
+test('import: a second check while one is held is 409; an expired or unknown id is 410; cancel frees it', async () => {
+  const data = mkTmp('office-app-im-lock-');
+  initModule(data);
+  await appearance.rescan();
+  const first = (await checkImport(bundleOf(bundleSet('one', ['a'])))).body;
+  const second = await checkImport(bundleOf(bundleSet('two', ['a'])));
+  assert.strictEqual(second.status, 409);
+  assert.strictEqual(second.body.ok, false);
+  assert.strictEqual(second.body.errorKey, 'AgentOffice.Appearance.Import.Error.Busy');
+  const wrong = await commitImport({ importId: 'zzzzzzzzzzzzzzzz', onConflict: 'keep', scope: 'all' });
+  assert.strictEqual(wrong.status, 410);
+  await cancelImport({ importId: 'zzzzzzzzzzzzzzzz' });
+  assert.strictEqual((await checkImport(bundleOf([]))).status, 409, 'a wrong id cancels nothing');
+  await cancelImport({ importId: first.importId });
+  const gone = await commitImport({ importId: first.importId, onConflict: 'keep', scope: 'all' });
+  assert.strictEqual(gone.status, 410);
+
+  // Two checks at once: one is held, the other turned away.
+  const both = await Promise.all([checkImport(bundleOf(bundleSet('x1', ['a']))), checkImport(bundleOf(bundleSet('x2', ['a'])))]);
+  assert.deepStrictEqual(both.map(r => r.status || 200).sort(), [200, 409]);
+  const held = both.find(r => !r.status).body;
+  // Five minutes later the held bundle is gone.
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5 * 60 * 1000 + 1;
+    const late = await commitImport({ importId: held.importId, onConflict: 'keep', scope: 'all' });
+    assert.strictEqual(late.status, 410);
+    assert.strictEqual(late.body.errorKey, 'AgentOffice.Appearance.Import.Error.Gone');
+    assert.ok((await checkImport(bundleOf([]))).body.importId, 'an expired hold does not block the next check');
+  } finally {
+    Date.now = realNow;
+  }
+  assert.ok(!ls(path.join(data, 'assets', 'characters')).some(n => n === 'x1' || n === 'x2'));
+});
+
+test('export leaves out what the catalog does not list as valid, lists it in skipped, and the bundle imports', async () => {
+  const A = mkTmp('office-app-ex-skip-');
+  initModule(A);
+  writePack(path.join(A, 'assets', 'emotes', 'huge'), ['idea'], makePng({ w: 1024, h: 1024 }));
+  writePack(path.join(A, 'assets', 'emotes', 'fine'), ['idea', 'star'], makePng({ w: 24, h: 24 }));
+  const cast = path.join(A, 'assets', 'characters', 'mixed');
+  writePack(path.join(cast, 'good'));
+  writePack(path.join(cast, 'big'), appearance.REQUIRED_POSES, makePng({ w: 600, h: 600 }));
+  writePack(path.join(cast, 'half'), ['idle']);
+  writeOld(path.join(cast, 'good', 'interact.png'), makePng());
+  await appearance.rescan();
+  const bundle = await exportLook();
+  assert.deepStrictEqual([...new Set(bundle.assets.map(a => `${a.kind}/${a.pack}`))].sort(), ['characters/mixed', 'emotes/fine']);
+  assert.ok(bundle.assets.filter(a => a.pack === 'mixed').every(a => a.file.startsWith('good/') && !a.file.endsWith('interact.png')));
+  const skipped = bundle.skipped.map(s => `${s.kind}/${s.pack}/${s.file}:${s.reason}`).sort();
+  assert.deepStrictEqual(skipped, [
+    'characters/mixed/big/back.png:dimensions', 'characters/mixed/big/idle.png:dimensions',
+    'characters/mixed/big/talk.png:dimensions', 'characters/mixed/big/think.png:dimensions',
+    'characters/mixed/half/:missing-pose', 'emotes/huge/idea.png:dimensions',
+  ]);
+  const B = mkTmp('office-app-ex-skip-b-');
+  initModule(B);
+  await appearance.rescan();
+  const s = (await checkImport(copyOf(bundle))).body;
+  await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' });
+  assert.deepStrictEqual(appearance.getCatalog().filter(e => !e.builtin).map(e => [e.id, e.valid]), [['mixed', true], ['fine', true]]);
+});
+
+test('import: room names are taken as text; a colour that is not #RRGGBB refuses the whole bundle', async () => {
+  const data = mkTmp('office-app-im-xss-');
+  initModule(data);
+  await appearance.rescan();
+  const evil = '<img src=x onerror=alert(1)>';
+  const s = (await checkImport(bundleOf([], { rooms: { hall: { name: evil } } }))).body;
+  await commitImport({ importId: s.importId, onConflict: 'keep', scope: 'all' });
+  assert.strictEqual(appearance.getConfig().rooms.hall.name, evil, 'stored as typed; pages set it with textContent');
+  const refused = [{ rooms: { dept0: { color: 'red;background:url(x)' } } }, { theme: { vars: { '--bg': 'url(x)' } } },
+    { theme: { furniture: '../x' } }, { characterSet: 'Bad Set' }, JSON.parse('{"characters":{"bySession":{"__proto__":"robot"}}}')];
+  for (const config of refused) {
+    await rejectsWith(checkImport(bundleOf(bundleSet('never', ['a']), config)), 'AgentOffice.Appearance.Import.Error.Config', JSON.stringify(config));
+  }
+  assert.ok(!ls(path.join(data, 'assets', 'characters')).includes('never'));
+  assert.strictEqual(appearance.getConfig().rooms.dept0.color, null);
+});
+
+test('import check of a ~25 MB bundle never blocks the event loop for 100 ms', { timeout: 60000 }, async () => {
+  const data = mkTmp('office-app-im-perf-');
+  initModule(data);
+  await appearance.rescan();
+  // 48 PNGs of ~400 KB (random image data: the check walks chunks and CRCs, it does not decode):
+  // about 19 MB of PNG, 25 MB as base64, under the 20 MB asset quota.
+  const bigPng = () => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(96, 0); ihdr.writeUInt32BE(128, 4); ihdr[8] = 8; ihdr[9] = 6;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr),
+      chunk('IDAT', crypto.randomBytes(400 * 1024)), chunk('IEND')]);
+  };
+  const assets = [];
+  for (let set = 0; set < 3; set++) {
+    for (let c = 0; c < 4; c++) {
+      for (const p of appearance.REQUIRED_POSES) assets.push({ kind: 'characters', pack: `big-${set}`, file: `c${c}/${p}.png`, data: bigPng().toString('base64') });
+    }
+  }
+  const bundle = bundleOf(assets);
+  assert.ok(JSON.stringify(bundle).length > 25 * 1000 * 1000);
+  const h = monitorEventLoopDelay({ resolution: 5 });
+  h.enable();
+  const s = (await checkImport(bundle)).body;
+  h.disable();
+  assert.ok(s.importId, 'checked and held');
+  assert.deepStrictEqual(s.quota, { keep: true, overwrite: true });
+  assert.ok(h.max / 1e6 < 100, `event loop blocked ${Math.round(h.max / 1e6)} ms`);
+  await cancelImport({ importId: s.importId });
+});
+
+test('server: export needs the page token, is JSON and never served raw; an office exported imports into another', { timeout: 90000 }, async () => {
+  assert.strictEqual(await callRoute('/appearance/export'), null, 'handleRaw does not answer the export');
+  const tmpA = mkTmp('office-app-srv-ex-a-');
+  let child = await startServer(tmpA);
+  let stateA;
+  let bundleText;
+  try {
+    const token = fs.readFileSync(path.join(tmpA, '.claude', '.office-page-token'), 'utf8').trim();
+    const auth = { 'x-office-token': token };
+    const src = path.join(BUILTIN, 'femalePerson');
+    const uploadId = 'e'.repeat(16);
+    for (const f of fs.readdirSync(src).filter(n => appearance.POSES.includes(n.slice(0, -4)))) {
+      await post('/appearance/assets/upload', { kind: 'characters', pack: 'my-person', uploadId,
+        file: `femalePerson/${f}`, data: fs.readFileSync(path.join(src, f)).toString('base64') }, auth);
+    }
+    assert.strictEqual((await post('/appearance/assets/commit', { kind: 'characters', pack: 'my-person', uploadId }, auth)).status, 200);
+    assert.strictEqual((await post('/appearance/character-set', { set: 'my-person' }, auth)).status, 200);
+    assert.strictEqual((await post('/appearance/rooms', { rooms: { dept2: { name: 'Thiết kế', color: '#aa5500' } } }, auth)).status, 200);
+    assert.strictEqual((await post('/appearance/theme', { preset: 'light', floor: 'wood' }, auth)).status, 200);
+
+    assert.strictEqual((await request('/appearance/export?sessions=0')).status, 403, 'no token, no bundle');
+    assert.strictEqual((await request(`/appearance/export?sessions=0&token=${encodeURIComponent(token)}`)).status, 403, 'a token in the URL is not accepted');
+    const r = await request('/appearance/export?sessions=0', auth);
+    assert.strictEqual(r.status, 200);
+    assert.match(r.headers['content-type'], /^application\/json/);
+    assert.strictEqual(r.headers['content-disposition'], undefined);
+    bundleText = r.buf.toString('utf8');
+    assert.strictEqual(JSON.parse(bundleText).assets.length, 14);
+    stateA = (await request('/state')).json.appearance;
+  } finally {
+    await stopServer(child);
+  }
+
+  const tmpB = mkTmp('office-app-srv-ex-b-');
+  child = await startServer(tmpB);
+  try {
+    const token = fs.readFileSync(path.join(tmpB, '.claude', '.office-page-token'), 'utf8').trim();
+    const auth = { 'x-office-token': token };
+    const huge = `{"bundle":"${'A'.repeat(33 * 1024 * 1024)}"}`;
+    assert.strictEqual((await post('/appearance/import/check', huge, auth)).status, 413, '33 MB is over the import limit');
+    assert.strictEqual((await post('/appearance/import/check', `{"bundle":${bundleText}}`, {})).status, 403, 'page token needed');
+    const checked = await post('/appearance/import/check', `{"bundle":${bundleText}}`, auth);
+    assert.strictEqual(checked.status, 200, JSON.stringify(checked.json));
+    assert.strictEqual((await post('/appearance/import/check', `{"bundle":${bundleText}}`, auth)).status, 409);
+    const done = await post('/appearance/import/commit', { importId: checked.json.importId, onConflict: 'keep', scope: 'all' }, auth);
+    assert.strictEqual(done.status, 200, JSON.stringify(done.json));
+    assert.strictEqual((await post('/appearance/import/commit', { importId: checked.json.importId, onConflict: 'keep', scope: 'all' }, auth)).status, 410);
+    const stateB = (await request('/state')).json.appearance;
+    for (const k of ['rooms', 'theme', 'characterSet', 'scheduler']) assert.deepStrictEqual(stateB[k], stateA[k], k);
+    const set = (await request('/appearance/packs', auth)).json.packs.find(p => p.id === 'my-person');
+    const img = await request(set.characters[0].urls.idle);
+    assert.strictEqual(img.status, 200);
+    assert.ok(img.buf.equals(fs.readFileSync(path.join(BUILTIN, 'femalePerson', 'idle.png'))));
+  } finally {
+    await stopServer(child);
+  }
+});

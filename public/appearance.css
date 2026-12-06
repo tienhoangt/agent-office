@@ -112,3 +112,10 @@
 }
 .ap-swatch { width: 26px; height: 26px; flex: none; border-radius: 6px; border: 2px solid var(--wall, rgba(30, 27, 24, .35)); }
 .ap-pick .btn { flex: none; }
+
+/* "Sao lưu" tab: export, and the preview of a checked bundle before it is imported. */
+.ap-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.ap-list .warn, .ap-table .warn { color: var(--t-orange); }
+.ap-im-preview { display: flex; flex-direction: column; gap: 10px; }
+.ap-im-choice { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.ap-im-choice legend { padding: 0 4px; color: var(--outline); }
