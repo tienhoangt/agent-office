@@ -24,6 +24,8 @@ Sprite gốc là bộ Kenney Toon (CC0): PNG 96×128, mỗi bộ 14 pose (`idle,
 
 ## Quyết định của chủ nhân (2026-12-06)
 
+- **Bộ nhân vật là cả một dàn nhân vật (2026-12-06):** một bộ nhân vật gồm nhiều nhân vật, không phải một nhân vật. Các nhân vật gốc hiện có (femaleAdventurer, femalePerson, maleAdventurer, malePerson, robot, zombie) là bộ `default`; sau này thêm bộ như `giangho`. Bộ người dùng nằm ở `data/assets/characters/<bộ>/<nhân vật>/<tư thế>.png`. Cấu hình có `characterSet` (bộ đang dùng); các luật gán (byType, byProvider, bySession, pool) tham chiếu nhân vật trong bộ đang dùng, nhân vật không có trong bộ mới thì rơi về pool của bộ đó theo hash ổn định. Bộ đồ đạc và bộ emote giữ nguyên (mỗi bộ là đủ các slot của loại đó), và ba loại vẫn chọn độc lập. Phase 2 áp dụng thay đổi này cho dữ liệu của phase 1; phase 3 và 5 theo bố cục bộ.
+
 - Đổi được cả bốn nhóm: nhân vật theo phiên/loại/provider, bộ nhân vật tự thêm, giao diện văn phòng (màu, bàn ghế, sàn, emote), tên và màu phòng ban.
 - Thêm asset theo **cả hai cách**: upload trên trang, và thả thư mục vào `data/assets/`.
 - Sàn chỉ dùng màu và hoa văn lặp, không upload ảnh nền lớn.
