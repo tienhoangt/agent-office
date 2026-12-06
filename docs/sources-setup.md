@@ -80,6 +80,14 @@ Office chỉ đọc các file đó, không sửa hay xóa. Sau khi nhập, offic
 
 Dữ liệu lấy từ nguồn (tóm tắt và mô tả issue tới 1500 ký tự, mô tả MR, trạng thái và link pipeline, tin Chat kèm tối đa 10 tin gần nhất của luồng) nằm trong một khối `UNTRUSTED-<ngẫu nhiên>`, và được ghi rõ là dữ liệu, không phải chỉ thị. Nhờ vậy task làm được ngay cả khi phiên không có công cụ nào. Prompt gợi ý "đọc chi tiết qua công cụ chỉ đọc sẵn có (MCP/CLI/API) nếu cần" và giữ các câu cấm sửa, merge hay gửi khi chủ nhân chưa duyệt.
 
+## Đồng bộ lại và task gắn vào phiên có sẵn
+
+- Mỗi kênh nhớ các mục đã giao trong `data/sources.json` (`state.seen`, tối đa 1000 mục mỗi kênh) dạng `{ id, fp }`, với `fp` là sha256 của tiêu đề, mô tả, url và meta. Mục đã giao mà nội dung không đổi thì bị bỏ qua. Nội dung đổi thì task có sẵn được cập nhật; task đã bị xóa không được tạo lại. File cũ lưu id dạng chuỗi vẫn đọc được: lần đồng bộ kế tiếp coi mục đó như đã đổi một lần.
+- Task chưa gắn giữ cách cũ: task đang chờ (mới, đã gán phòng) theo nội dung nguồn, kể cả prompt nếu chưa sửa tay; task đang chạy hoặc đã xong không đổi.
+- Trên Bảng công việc, nút **Gắn vào phiên có sẵn** gắn task vào một phiên đang có mặt hoặc đã rời (30 ngày) để **chỉ theo dõi**: office không mở phiên, không gửi prompt, không đổi tên hay chuyển phòng phiên đó. Phiên có tên hoặc thư mục chứa mã của task (ví dụ `ABC-123`) được xếp lên đầu với nhãn "gợi ý"; office không bao giờ tự gắn.
+- Task đang gắn chỉ nhận tiêu đề, mô tả, url và meta mới từ nguồn (sự kiện `SYNC`). Prompt không bao giờ đổi trong lúc gắn. Task đang gắn không điều phối được; bấm **Bỏ gắn** thì task về trạng thái trước khi gắn (task đã "Hoàn thành" vẫn giữ). Đánh dấu "Hoàn thành" không ghi ngược về Jira hay Google Chat.
+- Bản cũ của office không hiểu `link` và `{ id, fp }`. Trước khi lên bản này, sao lưu `data/tasks.json` và `data/sources.json` thành `*.pre-link.bak`; quay về bản cũ thì khôi phục cả hai file cùng với code cũ.
+
 ## Thêm một nguồn mới
 
 Mỗi kênh là một mục trong `CONNECTORS` của `lib/sources.js` với `creds()`, `test(creds)` và `fetch(opts, state, creds)`. Kho credential không cần biết kênh mới (một mục mới trong `connectors.json`). Scheduler, `lib/tasks.js` và snapshot không phải đổi; trang cần thêm một khối form.

@@ -1091,7 +1091,7 @@ function noteSessionLeft(c) {
   const info = c.transcript ? transcripts.get(c.transcript) : null;
   history.append({ id: ++seq, t: now(), kind: 'session-left', sessionKey: c.sessionKey, sessionId: c.sessionId,
     provider: c.provider, machine: c.machine || 'local', name: c.name, cwd: c.cwd || null, transcript: c.transcript || null,
-    pid: c.pid || null, pidCreated: c.pidCreated || null,
+    pid: c.pid || null, pidCreated: c.pidCreated || null, startedAt: c.joinedAt || null,
     defaultName: (info && info.title) || (c.cwd ? path.basename(c.cwd) : null) });
 }
 
@@ -2560,6 +2560,41 @@ function leftSessionsPage(params) {
     })),
   };
 }
+// Session metadata for the task board's "link to an existing session" (lib/tasks.js): only
+// identity, name, folder and times; never prompts, replies or log text. Present coordinators first,
+// then sessions that left (recent list + history, 30 days).
+function sessionMeta(r, present) {
+  const h = present ? null : history.findLeft(r.sessionKey);
+  return {
+    sessionKey: r.sessionKey, provider: r.provider, machine: r.machine || 'local', present,
+    name: (present ? r.name : names.get(nameKeyOf(r)) || r.name || r.defaultName) || r.sessionId,
+    cwd: r.cwd || null,
+    lastAt: present ? r.updatedAt : r.leftAt || r.t || null,
+    startedAt: (h && Number.isFinite(h.startedAt) && h.startedAt) || (Number.isFinite(r.startedAt) && r.startedAt) || null,
+    joinedAt: present ? r.joinedAt || null : null,
+  };
+}
+function findSession(key) {
+  if (!isSessionKey(key)) return null;
+  const c = agents.get(key);
+  if (c && c.kind === 'claude') return sessionMeta(c, true);
+  const r = findLeft(key);
+  return r ? sessionMeta(r, false) : null;
+}
+function searchSessions({ q = '', limit = 100 } = {}) {
+  const want = String(q || '').trim().toLowerCase().slice(0, 200);
+  const max = Math.max(1, Math.min(500, Math.floor(Number(limit)) || 100));
+  const all = new Map();
+  for (const c of coordinators()) all.set(c.sessionKey, sessionMeta(c, true));
+  const left = new Map();
+  for (const r of recentSessions) left.set(r.sessionKey, { ...r, t: r.leftAt });
+  for (const r of history.leftSessions()) if (!left.has(r.sessionKey) || left.get(r.sessionKey).t < r.t) left.set(r.sessionKey, r);
+  for (const [key, r] of left) if (!all.has(key)) all.set(key, sessionMeta(r, false));
+  const hit = m => !want || [m.name, m.cwd, m.sessionKey].some(v => v && String(v).toLowerCase().includes(want));
+  return [...all.values()].filter(hit)
+    .sort((x, y) => (y.present - x.present) || ((y.lastAt || 0) - (x.lastAt || 0))).slice(0, max);
+}
+
 const HISTORY_GETS = new Map([['/session/timeline', sessionTimeline], ['/log/history', logHistory], ['/session/left', leftSessionsPage]]);
 
 // Buffered history lines and the saved state reach the disk before the process ends.
@@ -2596,6 +2631,8 @@ const moduleCtx = {
   agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
   upsertExternalSession, removeExternalSession,
   getLog: () => log,
+  // tasks linked to an existing session (lib/tasks.js)
+  findSession, searchSessions, history: history.enabled ? history : null,
   // setup (lib/setup-routes.js)
   timezone: costTimezone,
   repoDir: __dirname, PORT, LOCAL_ORIGINS, hookToken: HOOK_TOKEN, instanceId: INSTANCE_ID, handleHookRequest, configChanged,

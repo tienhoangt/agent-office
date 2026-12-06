@@ -136,13 +136,20 @@ const coordinators = () => (state.agents || []).filter(a => a.kind === 'claude')
 // Tasks open local Claude sessions; such a session's key (its coordinator's sessionKey) is
 // "claude:<session id>".
 const taskKey = task => (task.sessionId ? `claude:${task.sessionId}` : null);
-const sessionOf = task => (task.sessionId ? coordinators().find(c => c.sessionKey === taskKey(task)) || null : null);
+// The session a task follows: the one its dispatch opened, else the existing one it is linked to
+// (follow-up only; the server never renames, moves or prompts a linked session).
+const followedKey = task => taskKey(task) || (task.link ? task.link.sessionKey : null);
+const sessionOf = task => {
+  const key = followedKey(task);
+  return key ? coordinators().find(c => c.sessionKey === key) || null : null;
+};
 const ownerOf = k => coordinators().find(c => c.dept === k) || null;
 
 function liveStatus(task) {
   if (task.status !== 'running') return { cls: task.status, text: label(STATUS_LABEL, task.status) };
   if (task.pending) return { cls: 'running', text: t('AgentOffice.Tasks.Live.Opening') };
   const c = sessionOf(task);
+  if (!c && task.link && !task.sessionId) return { cls: 'running', text: t(task.link.missing ? 'AgentOffice.Tasks.Link.Missing' : 'AgentOffice.Tasks.Live.Left') };
   if (!c) return { cls: 'running', text: t(task.sessionId ? 'AgentOffice.Tasks.Live.Left' : 'AgentOffice.Tasks.Status.Running') };
   if (c.status === 'working') return { cls: 'working', text: c.tool ? actionLabel(c.tool) : t('AgentOffice.Tasks.Live.Working') };
   if (c.waiting) return { cls: 'working', text: t('AgentOffice.Agent.Status.Waiting', { n: c.waiting }) };
@@ -229,6 +236,17 @@ function actionButton(task) {
   return h('a', { class: 'tb-mini', href: `#${task.id}`, text: t('AgentOffice.Tasks.Action.Detail') });
 }
 
+// "🔗 <session> · <state>" for a task linked to an existing session.
+function linkChip(task) {
+  if (!task.link) return null;
+  const c = coordinators().find(x => x.sessionKey === task.link.sessionKey);
+  const where = task.link.machine && task.link.machine !== 'local' ? t('AgentOffice.Tasks.Link.Machine', { machine: task.link.machine }) : '';
+  const stateText = c ? (c.status === 'working' ? t('AgentOffice.Tasks.Live.Working') : t('AgentOffice.Tasks.Live.Idle'))
+    : t(task.link.missing ? 'AgentOffice.Tasks.Link.Missing' : 'AgentOffice.Tasks.Live.Left');
+  const text = t('AgentOffice.Tasks.Link.Chip', { name: `${c ? c.name : task.link.name}${where ? ` · ${where}` : ''}`, state: stateText });
+  return h('span', { class: `tb-link-chip${c ? '' : ' gone'}`, title: text, text });
+}
+
 function taskRow(task) {
   const live = liveStatus(task);
   const room = roomCell(task);
@@ -238,7 +256,7 @@ function taskRow(task) {
     h('td', { class: 'nowrap' }, h('span', { class: `tb-src ${task.source}`, text: label(SOURCE_LABEL, task.source) })),
     h('td', null,
       h('div', { class: 'tb-task-title' }, h('a', { href: `#${task.id}`, text: title })),
-      h('div', { class: 'tb-task-sub', title: sub, text: sub })),
+      h('div', { class: 'tb-task-sub', title: sub }, linkChip(task), sub)),
     h('td', { class: 'nowrap' }, room ? h('span', { class: 'mono', text: room }) : h('span', { class: 'muted small', text: t('AgentOffice.Tasks.Row.Unassigned') })),
     h('td', { class: 'nowrap' }, h('span', { class: `tb-prio ${task.priority}`, text: label(PRIORITY_LABEL, task.priority) })),
     h('td', { class: 'nowrap' }, h('span', { class: `tb-status ${live.cls}`, text: live.text })),
@@ -253,7 +271,7 @@ function renderBoard(force) {
     renderIntake();
   }
   const shown = filter === 'all' ? tasks : tasks.filter(t => t.source === filter);
-  const sig = shown.map(t => `${t.id}|${t.updatedAt}|${liveStatus(t).text}|${roomCell(t)}`).join('\n');
+  const sig = shown.map(x => `${x.id}|${x.updatedAt}|${liveStatus(x).text}|${roomCell(x)}|${x.link ? linkChip(x).textContent : ''}`).join('\n');
   if (!force && sig === boardSig) return;
   boardSig = sig;
   renderFilters();
@@ -350,10 +368,12 @@ function renderLog() {
   logSig = sig;
   const el = $('d-log');
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-  el.replaceChildren(...(shown.length ? shown.map(e => h('li', { class: e.kind },
+  // Lines of a linked session from before the link are marked: the work often predates the task.
+  el.replaceChildren(...(shown.length ? shown.map(e => h('li', { class: `${e.kind}${e.beforeLink ? ' before' : ''}` },
     h('time', { datetime: new Date(e.t).toISOString(), text: timeOf(e.t, true) }),
     h('span', { class: 'ltag', text: e.tag || '' }),
-    h('span', { class: 'msg' }, e.who ? h('span', { class: 'who', text: `${e.who}: ` }) : '', keyedText(e)))) : [h('li', { class: 'none', text: t('AgentOffice.Tasks.Log.Empty') })]));
+    h('span', { class: 'msg' }, e.beforeLink ? h('span', { class: 'before-tag', text: `${t('AgentOffice.Tasks.Log.BeforeLink')} · ` }) : '',
+      e.who ? h('span', { class: 'who', text: `${e.who}: ` }) : '', keyedText(e)))) : [h('li', { class: 'none', text: t('AgentOffice.Tasks.Log.Empty') })]));
   if (atBottom) el.scrollTop = el.scrollHeight;
 }
 
@@ -398,6 +418,7 @@ function renderDetail() {
     rs.textContent = session.status === 'working' ? t('AgentOffice.Tasks.Run.Working', { activity: keyedText(session, 'activity') })
       : session.waiting ? t('AgentOffice.Agent.Status.Waiting', { n: session.waiting }) : t('AgentOffice.Tasks.Live.Idle');
   } else if (task.sessionId) { rs.className = 'tb-status small'; rs.textContent = t('AgentOffice.Tasks.Run.Left'); }
+  else if (task.link) { rs.className = 'tb-status small'; rs.textContent = t(task.link.missing ? 'AgentOffice.Tasks.Link.Missing' : 'AgentOffice.Tasks.Run.Left'); }
   else if (task.status === 'done') { rs.className = 'tb-status small done'; rs.textContent = t('AgentOffice.Tasks.Run.Done'); }
   else { rs.className = 'tb-status small new'; rs.textContent = t('AgentOffice.Tasks.Run.New'); }
   renderLog();
@@ -409,9 +430,22 @@ function renderDetail() {
   as.textContent = r ? t('AgentOffice.Tasks.Assign.Done', { room: r }) : t('AgentOffice.Tasks.Assign.None');
   renderRoomOptions(task);
   renderDirOptions(task);
-  const busy = !!task.pending || !!(session && session.present);
+  const busy = !!task.pending || !!(session && session.present) || !!task.link;
   $('d-dispatch').disabled = busy || $('d-dir').disabled;
-  $('d-dispatch').title = task.pending ? t('AgentOffice.Tasks.Run.Waiting') : session && session.present ? t('AgentOffice.Tasks.Dispatch.Busy') : '';
+  $('d-dispatch').title = task.link ? t('AgentOffice.Error.TaskLinked') : task.pending ? t('AgentOffice.Tasks.Run.Waiting')
+    : session && session.present ? t('AgentOffice.Tasks.Dispatch.Busy') : '';
+  // Link: hidden while linked (the box shows the link and "Bỏ gắn"); refused for a task that owns a session.
+  const owns = !!task.pending || !!task.sessionId;
+  $('d-link').hidden = !!task.link;
+  $('d-link').disabled = owns;
+  $('d-link').title = owns ? t('AgentOffice.Error.TaskOwnsSession') : t('AgentOffice.Tasks.Link.Sub');
+  $('d-link-box').hidden = !task.link;
+  if (task.link) {
+    const chip = linkChip(task);
+    $('d-link-chip').className = chip.className;
+    setText($('d-link-chip'), chip.textContent);
+    setText($('d-link-note'), t('AgentOffice.Tasks.Link.Note', { time: fullTime(task.link.linkedAt) }));
+  }
 
   // source metadata
   const rows = [
@@ -421,6 +455,7 @@ function renderDetail() {
     [t('AgentOffice.Tasks.Meta.ReceivedAt'), fullTime(task.receivedAt)],
     [t('AgentOffice.Tasks.Meta.Dir'), task.dir || '—'],
     [t('AgentOffice.Tasks.Meta.SessionId'), task.sessionId ? `${task.sessionId.slice(0, 8)}…` : '—'],
+    task.link ? [t('AgentOffice.Tasks.Meta.Linked'), task.link.sessionKey] : null,
     task.doneAt ? [t('AgentOffice.Tasks.Meta.DoneAt'), fullTime(task.doneAt)] : null,
   ].filter(Boolean);
   if (changed('meta', JSON.stringify([task.id, url, rows.map(([k, v]) => [k, typeof v === 'string' ? v : 'link'])]))) {
@@ -508,6 +543,83 @@ $('d-assign').addEventListener('click', async () => {
     const room = $('d-room').value;
     await act('/tasks/assign', { id: detail.task.id, room, dir: $('d-dir').value || undefined }, t('AgentOffice.Tasks.Assign.Ok', { room: roomName(room) }));
   } catch (e) { feedback(t('AgentOffice.Tasks.Assign.Failed', { error: e.message }), true); }
+});
+
+// ---------- link to an existing session (follow-up only) ----------
+let linkQueryTimer = null;
+let linkSeq = 0;
+const agoText = ms => {
+  const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  return m < 60 ? t('AgentOffice.Tasks.Link.MinutesAgo', { n: m }) : m < 1440 ? t('AgentOffice.Tasks.Link.HoursAgo', { n: Math.round(m / 60) })
+    : t('AgentOffice.Tasks.Link.DaysAgo', { n: Math.round(m / 1440) });
+};
+
+function linkItem(s) {
+  const tags = [
+    s.suggested ? h('span', { class: 'tag hint', text: t('AgentOffice.Tasks.Link.Suggested') }) : null,
+    s.machine && s.machine !== 'local' ? h('span', { class: 'tag', text: t('AgentOffice.Tasks.Link.Machine', { machine: s.machine }) }) : null,
+  ].filter(Boolean);
+  const sub = [s.cwd, s.provider !== 'claude' ? s.provider : null,
+    s.lastAt ? t('AgentOffice.Tasks.Link.LastActive', { when: agoText(s.lastAt) }) : null].filter(Boolean).join(' · ');
+  return h('button', { type: 'button', class: 'tb-link-item', role: 'option', onclick: () => linkTo(s) },
+    h('span', { class: 'name', title: s.name, text: s.name }), h('span', null, ...tags), h('span', { class: 'sub', title: sub, text: sub }));
+}
+
+async function loadLinkable() {
+  if (!detail) return;
+  const seq = ++linkSeq;
+  const q = $('l-q').value.trim();
+  const list = $('l-list');
+  try {
+    const out = await getJson(`/tasks/linkable-sessions?taskId=${encodeURIComponent(detail.task.id)}&q=${encodeURIComponent(q)}`);
+    if (seq !== linkSeq) return; // an older answer arrived after a newer query
+    const items = Array.isArray(out.items) ? out.items : [];
+    const here = items.filter(s => s.present);
+    const left = items.filter(s => !s.present);
+    const group = (key, rows) => (rows.length ? [h('div', { class: 'tb-link-group', text: t(key, { n: rows.length }) }), ...rows.map(linkItem)] : []);
+    list.replaceChildren(...group('AgentOffice.Tasks.Link.GroupPresent', here), ...group('AgentOffice.Tasks.Link.GroupLeft', left));
+    if (!items.length) list.replaceChildren(h('div', { class: 'muted small', text: t('AgentOffice.Tasks.Link.Empty') }));
+  } catch (e) {
+    if (seq !== linkSeq) return;
+    list.replaceChildren(h('div', { class: 'muted small', text: t('AgentOffice.Tasks.Link.LoadFailed', { error: e.message }) }));
+  }
+}
+
+async function linkTo(s) {
+  if (!detail) return;
+  const err = $('l-error');
+  err.hidden = true;
+  try {
+    await act('/tasks/link', { id: detail.task.id, sessionKey: s.sessionKey }, t('AgentOffice.Tasks.Link.Ok', { name: s.name }));
+    $('tb-link-dialog').close();
+  } catch (e) {
+    err.textContent = t('AgentOffice.Tasks.Link.Failed', { error: e.message });
+    err.hidden = false;
+  }
+}
+
+$('d-link').addEventListener('click', () => {
+  if (!detail) return;
+  $('l-q').value = '';
+  $('l-error').hidden = true;
+  $('l-list').replaceChildren(h('div', { class: 'muted small', text: t('AgentOffice.Common.Loading') }));
+  $('tb-link-dialog').showModal();
+  $('l-q').focus();
+  loadLinkable();
+});
+$('l-q').addEventListener('input', () => {
+  clearTimeout(linkQueryTimer);
+  linkQueryTimer = setTimeout(loadLinkable, 250);
+});
+$('l-close').addEventListener('click', () => $('tb-link-dialog').close());
+$('l-cancel').addEventListener('click', () => $('tb-link-dialog').close());
+$('l-form').addEventListener('submit', e => e.preventDefault());
+
+$('d-unlink').addEventListener('click', async () => {
+  if (!detail || !detail.task.link) return;
+  feedback('');
+  try { await act('/tasks/unlink', { id: detail.task.id }, t('AgentOffice.Tasks.Link.Unlinked')); }
+  catch (e) { feedback(t('AgentOffice.Tasks.Link.Failed', { error: e.message }), true); }
 });
 
 $('d-done').addEventListener('click', async () => {
@@ -678,8 +790,8 @@ function connect() {
     if (!$('tb-board').hidden) renderBoard(false);
     if (detail && !$('tb-detail').hidden) {
       const head = state.log && state.log[0] ? state.log[0].id : null;
-      // New log lines matter only for a task bound to a session (its run log includes them).
-      if (rev !== detail.rev || (detail.task.sessionId && head !== lastLogHead)) scheduleDetail();
+      // New log lines matter only for a task bound or linked to a session (its run log includes them).
+      if (rev !== detail.rev || ((detail.task.sessionId || detail.task.link) && head !== lastLogHead)) scheduleDetail();
       else renderDetail(); // live session info (room owners, session state) from the snapshot
       lastLogHead = head;
     }

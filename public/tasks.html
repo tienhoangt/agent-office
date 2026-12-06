@@ -147,6 +147,12 @@
           <div class="tb-dispatch-actions">
             <button class="btn primary" id="d-dispatch" type="button" data-i18n="AgentOffice.Tasks.Dispatch.Run">▶ Điều phối &amp; chạy</button>
             <button class="btn" id="d-assign" type="button" data-i18n="AgentOffice.Tasks.Dispatch.AssignOnly">⚑ Chỉ gán phòng (chưa chạy)</button>
+            <button class="btn" id="d-link" type="button" data-i18n="AgentOffice.Tasks.Link.Open">🔗 Gắn vào phiên có sẵn</button>
+          </div>
+          <div class="tb-link-box" id="d-link-box" hidden>
+            <span class="tb-link-chip" id="d-link-chip"></span>
+            <span class="muted small" id="d-link-note"></span>
+            <button class="btn small" id="d-unlink" type="button" data-i18n="AgentOffice.Tasks.Link.Unlink">Bỏ gắn</button>
           </div>
         </section>
 
@@ -208,6 +214,29 @@
     <div class="tb-modal-foot">
       <button class="btn" type="button" id="f-cancel" data-i18n="AgentOffice.Common.Cancel">Hủy</button>
       <button class="btn primary" type="submit" id="f-submit" data-i18n="AgentOffice.Tasks.Form.Create">Tạo công việc</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Link a task to an existing session (follow-up only) -->
+<dialog id="tb-link-dialog" aria-labelledby="l-title-h">
+  <form id="l-form" method="dialog" novalidate>
+    <div class="tb-modal-head">
+      <div class="tb-modal-icon" aria-hidden="true">🔗</div>
+      <div>
+        <h2 id="l-title-h" data-i18n="AgentOffice.Tasks.Link.Title">Gắn vào phiên có sẵn</h2>
+        <p class="muted small" data-i18n="AgentOffice.Tasks.Link.Sub">Chỉ theo dõi: không mở phiên, không gửi prompt, không đổi tên hay chuyển phòng phiên.</p>
+      </div>
+      <button class="icon-btn" type="button" id="l-close" aria-label="Đóng" data-i18n-aria-label="AgentOffice.Common.Close">✕</button>
+    </div>
+    <div class="tb-modal-body">
+      <label class="label" for="l-q" data-i18n="AgentOffice.Tasks.Link.Search">Tìm phiên (tên, thư mục)</label>
+      <input type="search" id="l-q" maxlength="200" autocomplete="off">
+      <div class="tb-link-list" id="l-list" role="listbox" aria-labelledby="l-title-h"></div>
+      <div class="tb-feedback error" id="l-error" role="alert" hidden></div>
+    </div>
+    <div class="tb-modal-foot">
+      <button class="btn" type="button" id="l-cancel" data-i18n="AgentOffice.Common.Cancel">Hủy</button>
     </div>
   </form>
 </dialog>
