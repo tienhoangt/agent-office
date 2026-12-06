@@ -123,6 +123,10 @@
       <div class="section-head"><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span><span id="room-count"></span></div>
       <ul class="room-list" id="room-list"></ul>
       <div class="section-head"><span data-i18n="AgentOffice.Sidebar.OnlineAgents">Agent trực tuyến</span><span class="live" id="live-count"></span></div>
+      <div class="attn-tools">
+        <button class="chip attn-filter" id="attn-filter" type="button" title="Chỉ hiện agent đang chờ chủ nhân" data-i18n-title="AgentOffice.Attention.FilterTitle">Cần chú ý</button>
+        <button class="chip" id="notify-btn" type="button" data-i18n="AgentOffice.Notify.Enable">Bật thông báo</button>
+      </div>
       <div class="agent-list" id="agent-list"></div>
     </aside>
 
@@ -173,6 +177,11 @@
             <div class="muted small" id="s-note"></div>
           </div>
           <div class="contents" id="d-agent-cards">
+          <div class="card attn-card" id="d-attn-card" hidden>
+            <div class="label" data-i18n="AgentOffice.Attention.Card">Cần chú ý</div>
+            <div id="d-attn"></div>
+            <div class="muted small" id="d-attn-msg" hidden></div>
+          </div>
           <div class="card">
             <div class="label" data-i18n="AgentOffice.Detail.CurrentTask">Tác vụ hiện tại</div>
             <div id="d-task"></div>
@@ -295,6 +304,7 @@
 <script src="/locales/vi.js"></script>
 <script src="/locales/en.js"></script>
 <script src="/locales/kiemhiep.js"></script>
+<script src="/attention.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

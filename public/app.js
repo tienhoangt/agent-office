@@ -94,7 +94,28 @@ function loungeSeats(agents) {
 // Agent state shown everywhere (chips, sidebar, bubbles, detail panel)
 // =====================================================================
 // Labels come from the resource files (public/locales/*.js, keys AgentOffice.Agent.*).
+// Attention flags (public/attention.js) come first: they are what the owner must act on.
+const ATTN = {
+  permission: { key: 'AgentOffice.Attention.Permission', tone: 'orange', emote: 'exclamation' },
+  question: { key: 'AgentOffice.Attention.Question', tone: 'orange', emote: 'idea' },
+  idle: { key: 'AgentOffice.Attention.Idle', tone: 'gray', emote: 'sleeps' },
+  quota: { key: 'AgentOffice.Attention.Quota', tone: 'orange', emote: 'cloud' },
+  error: { key: 'AgentOffice.Agent.Status.Error', tone: 'red', emote: 'exclamation' },
+};
+// "Chờ duyệt" (or "Đã duyệt?" after a while), with the short hint of the call when known.
+function attentionLabel(att, withDetail) {
+  const label = attentionMaybeApproved(att, Date.now()) ? t('AgentOffice.Attention.MaybeApproved') : t(ATTN[att.kind].key);
+  const detail = withDetail ? keyedText(att, 'detail') : '';
+  return detail ? `${label} · ${detail}` : label;
+}
 function stateOf(a, inLounge) {
+  const att = a.attention && ATTN[a.attention.kind] ? a.attention : null;
+  if (att) {
+    // A failure shares the "error" chip with the red state it comes with.
+    const key = att.kind === 'error' ? 'error' : `attn:${att.kind}`;
+    return { key, label: attentionLabel(att, true), short: attentionLabel(att, false), tone: ATTN[att.kind].tone,
+      emote: ATTN[att.kind].emote, attn: att.kind };
+  }
   if (a.error) return { key: 'error', label: t('AgentOffice.Agent.Status.Error'), short: t('AgentOffice.Agent.Status.ErrorShort'), tone: 'red', emote: 'exclamation' };
   if (a.waiting && a.status !== 'working') {
     return { key: 'waiting', label: t('AgentOffice.Agent.Status.Waiting', { n: a.waiting }),
@@ -114,9 +135,10 @@ function stateOf(a, inLounge) {
 }
 const CHIP_KEY = { thinking: 'AgentOffice.Agent.Action.Thinking', waiting: 'AgentOffice.Agent.Status.WaitingChip',
   done: 'AgentOffice.Agent.Status.Done', idle: 'AgentOffice.Agent.Status.Idle', error: 'AgentOffice.Agent.Status.Error' };
-const chipLabel = key => (CHIP_KEY[key] ? t(CHIP_KEY[key]) : key.replace(/^tool:/, ''));
+const chipLabel = key => (CHIP_KEY[key] ? t(CHIP_KEY[key]) : key.startsWith('attn:') ? t(ATTN[key.slice(5)].key) : key.replace(/^tool:/, ''));
 function toneOfKey(key) {
   if (key.startsWith('tool:')) return 'green';
+  if (key.startsWith('attn:')) return ATTN[key.slice(5)].tone;
   return { thinking: 'blue', waiting: 'orange', done: 'violet', idle: 'gray', error: 'red' }[key] || 'gray';
 }
 
@@ -491,6 +513,9 @@ let renaming = null;     // id of the coordinator whose rename row is open
 let logFilter = 'all';   // Log tab filter: all | shell | thinking
 let chat = null;         // open chat: { sessionId, replyT, hadNew, messages, sent, loading, error, note }
 
+// The "attention" filter (sidebar) shows every flagged agent; the others match one state chip.
+const matchesFilter = (a, st) => filterKey === 'all' || (filterKey === 'attention' ? !!a.attention : st.key === filterKey);
+
 function select(id) {
   selectedId = id;
   focusRoom = null;
@@ -566,8 +591,9 @@ function renderMap(agents, lounge, states) {
     const to = targetOf(a, lounge.get(a.id));
     p.el.style.setProperty('--c', `hsl(${a.hue} 60% 55%)`);
     p.el.dataset.tone = st.tone;
+    p.el.dataset.attn = st.attn || '';
     p.el.classList.toggle('selected', a.id === selectedId);
-    p.el.classList.toggle('dim', filterKey !== 'all' && st.key !== filterKey);
+    p.el.classList.toggle('dim', !matchesFilter(a, st));
     p.el.querySelector('.name').textContent = shortName(a);
     p.pillText.textContent = st.short;
     p.pill.hidden = !st.short && !st.emote;
@@ -655,7 +681,7 @@ function renderHeader(agents, states) {
   }
   const counts = new Map();
   for (const a of agents) { const k = states.get(a.id).key; counts.set(k, (counts.get(k) || 0) + 1); }
-  if (filterKey !== 'all' && !counts.has(filterKey)) filterKey = 'all';
+  if (filterKey === 'attention' ? !agents.some(a => a.attention) : filterKey !== 'all' && !counts.has(filterKey)) filterKey = 'all';
   const chips = [{ key: 'all', label: t('AgentOffice.Common.All'), n: agents.length, tone: '' },
     ...[...counts].map(([key, n]) => ({ key, label: chipLabel(key), n, tone: toneOfKey(key) }))];
   $('chips').replaceChildren(...chips.map(c => {
@@ -705,7 +731,13 @@ function renderSidebar(agents, lounge, states) {
   }
 
   // intake-scheduler first, then each coordinator followed by its subagents (nested).
-  const match = a => filterKey === 'all' || states.get(a.id).key === filterKey;
+  const match = a => matchesFilter(a, states.get(a.id));
+  const flagged = attentionCount(agents);
+  const filterBtn = $('attn-filter');
+  setText(filterBtn, t('AgentOffice.Attention.Filter', { n: flagged }));
+  filterBtn.classList.toggle('active', filterKey === 'attention');
+  filterBtn.classList.toggle('hot', flagged > 0);
+  filterBtn.disabled = !flagged && filterKey !== 'attention';
   const ids = new Set(agents.map(a => a.id));
   const kids = new Map();
   for (const a of agents) {
@@ -715,8 +747,12 @@ function renderSidebar(agents, lounge, states) {
     }
   }
   const cost = a => (a.cost ? ` · ${fmtUsd(a.cost.usd)}` : '');
+  // "Chờ duyệt · Bash: git push · 12s"
+  const attnChip = a => (a.attention && ATTN[a.attention.kind]
+    ? `${attentionLabel(a.attention, true)} · ${fmtDur(Date.now() - a.attention.since)}` : '');
   const card = (a, sub, dim) => ({
     id: a.id, name: a.name, tone: states.get(a.id).tone, sub, dim: !!dim, selected: a.id === selectedId,
+    attn: attnChip(a), attnKind: a.attention ? a.attention.kind : '',
     title: a.model ? `${a.name} (${a.model})` : a.name,
     wf: wfActive(a).map(w => ({ pct: wfPct(w), text: `${w.done}/${w.started}`, title: `${w.name} · ${wfStats(w)}` })),
   });
@@ -725,7 +761,7 @@ function renderSidebar(agents, lounge, states) {
     const on = sched.channels.filter(c => c.status !== 'off').map(c => c.label);
     groups.push({
       card: {
-        id: SCHED_ID, name: 'intake-scheduler', tone: sched.tone, selected: selectedId === SCHED_ID, wf: [],
+        id: SCHED_ID, name: 'intake-scheduler', tone: sched.tone, selected: selectedId === SCHED_ID, wf: [], attn: '',
         title: `intake-scheduler — ${sched.label}`,
         sub: !sched.connected ? t('AgentOffice.Sidebar.SchedNotConnected')
           : on.length ? t('AgentOffice.Sidebar.SchedReceiving', { channels: on.join('/') }) : t('AgentOffice.Sidebar.SchedNoSources'),
@@ -758,6 +794,12 @@ function renderSidebar(agents, lounge, states) {
     el.querySelector('.dot').className = `dot ${c.tone}`;
     el.querySelector('.agent-sub').textContent = c.sub;
     el.title = c.title;
+    if (c.attn) {
+      const chip = document.createElement('div');
+      chip.className = `attn-chip ${c.attnKind}`;
+      chip.textContent = c.attn;
+      el.appendChild(chip);
+    }
     for (const w of c.wf) {
       const line = document.createElement('div');
       line.className = 'wf-mini';
@@ -903,7 +945,15 @@ function renderDetail(agents, lounge, states) {
   $('d-state').className = `state-chip ${st.tone}`;
   $('d-room').textContent = roomLabel(a, agents, lounge.has(a.id));
 
-  // Detail tab
+  // Detail tab: the flag first, with the Notification text (page token) when there is one.
+  $('d-attn-card').hidden = !a.attention;
+  if (a.attention) {
+    setText($('d-attn'), `${states.get(a.id).label} · ${fmtDur(Date.now() - a.attention.since)}`);
+    loadAttentionMessage(a);
+    const m = attnMessage && attnMessage.id === a.id && attnMessage.since === a.attention.since ? attnMessage.text : '';
+    setText($('d-attn-msg'), m);
+    $('d-attn-msg').hidden = !m;
+  }
   const activity = keyedText(a, 'activity');
   $('d-task').textContent = a.description || activity || '—';
   $('d-activity').textContent = a.description && a.activity !== a.description ? activity : '';
@@ -1373,6 +1423,66 @@ $('new-chat').addEventListener('click', () => {
   openChat(sid);
 });
 
+// ---------- attention: Notification text, tab title, browser notifications ----------
+let attnMessage = null; // { id, since, text } of the flag shown in the detail panel
+let attnLoading = '';
+function loadAttentionMessage(a) {
+  const key = `${a.id}:${a.attention.since}`;
+  if (attnLoading === key || (attnMessage && `${attnMessage.id}:${attnMessage.since}` === key)) return;
+  attnLoading = key;
+  getJson(`/session/attention?id=${encodeURIComponent(a.id)}`).then(r => {
+    attnMessage = { id: a.id, since: a.attention.since, text: r.attention && r.attention.since === a.attention.since ? r.message || '' : '' };
+    scheduleRender();
+  }).catch(() => { attnMessage = { id: a.id, since: a.attention.since, text: '' }; })
+    .finally(() => { if (attnLoading === key) attnLoading = ''; });
+}
+
+const BASE_TITLE = document.title;
+const NOTIFY_KEY = 'office.notify';
+const notifySupported = 'Notification' in window;
+let notifyOn = false;
+try { notifyOn = notifySupported && localStorage.getItem(NOTIFY_KEY) === 'on'; } catch { notifyOn = false; }
+let attnPrev = null;                // signatures of the last snapshot (null: nothing seen yet)
+const attnLastBySession = new Map();
+
+function renderNotifyButton() {
+  const b = $('notify-btn');
+  const perm = notifySupported ? Notification.permission : 'unsupported';
+  const on = notifyOn && perm === 'granted';
+  setText(b, t(on ? 'AgentOffice.Notify.Disable' : 'AgentOffice.Notify.Enable'));
+  b.classList.toggle('active', on);
+  b.disabled = perm === 'unsupported' || perm === 'denied';
+  b.title = t(perm === 'unsupported' ? 'AgentOffice.Notify.Unsupported' : perm === 'denied' ? 'AgentOffice.Notify.Blocked' : 'AgentOffice.Notify.Title');
+}
+$('notify-btn').addEventListener('click', async () => {
+  if (!notifySupported) return;
+  if (notifyOn && Notification.permission === 'granted') notifyOn = false;
+  else notifyOn = (await Notification.requestPermission().catch(() => 'denied')) === 'granted';
+  try { localStorage.setItem(NOTIFY_KEY, notifyOn ? 'on' : 'off'); } catch { /* storage disabled: this tab only */ }
+  renderNotifyButton();
+});
+
+// Generic text only ("P2 · name is waiting for approval"): notifications also show on the lock
+// screen and in the notification center, so no command or message goes in them.
+const NOTIFY_TEXT = { permission: 'AgentOffice.Notify.Permission', question: 'AgentOffice.Notify.Question',
+  error: 'AgentOffice.Notify.Error', done: 'AgentOffice.Notify.Done' };
+function notifyAttention(agents, lounge) {
+  const { notices, next } = attentionNotices(agents, attnPrev, attnLastBySession, Date.now());
+  attnPrev = next;
+  document.title = attentionTitle(attentionCount(agents), BASE_TITLE);
+  if (!notifyOn || !notifySupported || Notification.permission !== 'granted') return;
+  for (const n of notices) {
+    const a = agents.find(x => x.id === n.id);
+    const body = t(NOTIFY_TEXT[n.kind], { where: roomShort(a, lounge.has(a.id)), name: a.name });
+    try {
+      const note = new Notification('AgentOffice', { body, tag: n.tag });
+      note.onclick = () => { window.focus(); select(n.id); note.close(); };
+    } catch { /* a browser that only allows notifications from a service worker */ }
+  }
+}
+// Waiting times on the cards and the "Đã duyệt?" label move on without new snapshots.
+setInterval(() => { if (!document.hidden && (state.agents || []).some(a => a.attention)) scheduleRender(); }, 1000);
+
 function renderAll() {
   const agents = state.agents || [];
   sched = schedInfo();
@@ -1380,6 +1490,8 @@ function renderAll() {
   const states = new Map(agents.map(a => [a.id, stateOf(a, lounge.has(a.id))]));
   if (selectedId && selectedId !== SCHED_ID && !agents.some(a => a.id === selectedId)) selectedId = null;
   if (!selectedId && agents.length) selectedId = agents[0].id;
+  notifyAttention(agents, lounge);
+  renderNotifyButton();
   renderHeader(agents, states);
   renderSidebar(agents, lounge, states);
   renderMap(agents, lounge, states);
@@ -1410,6 +1522,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click
   renderAll();
   if (activeTab === 'log') $('d-log').scrollTop = $('d-log').scrollHeight; // newest line in view
 }));
+$('attn-filter').addEventListener('click', () => { filterKey = filterKey === 'attention' ? 'all' : 'attention'; renderAll(); });
 $('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });
 $('toggle-right').addEventListener('click', () => { $('layout').classList.toggle('no-right'); fit(); });
 

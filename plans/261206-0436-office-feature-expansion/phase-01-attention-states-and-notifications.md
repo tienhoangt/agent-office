@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Trạng thái cần chú ý và thông báo"
-status: todo
+status: in-progress
 priority: P1
 effort: "1d"
 dependencies: []
@@ -86,3 +86,69 @@ Nhìn bản đồ là biết ngay phiên nào đang chờ chủ nhân duyệt qu
 
 - Rủi ro: nếu hook `PermissionRequest` in ra bất cứ gì thì Claude Code có thể coi đó là quyết định. `send-event.cjs` hiện chỉ in khi có `continue:false`, và `continue:false` an toàn với `PermissionRequest` vì sự kiện này không nằm trong `STOPPABLE_EVENTS` (`server.js:830`). **[Red Team]** Hook được đăng ký async, nên output của nó cũng bị bỏ qua. Có test khẳng định hook không in gì cho sự kiện này.
 - Rollback: bỏ đăng ký hai hook. Office quay về hành vi cũ.
+
+## Kết quả khi làm (2026-12-06)
+
+Đã làm đủ phạm vi, gồm các mục **[Red Team]**. Chỉ còn hai việc phải có người bấm trên máy thật (cuối mục này).
+
+**Đã làm**
+
+- `lib/attention.js` (mới) giữ quy tắc thuần:
+  - ánh xạ `notification_type` sang `kind`;
+  - `toolKey` nhận diện lần gọi tool bằng tên tool cộng nhãn ngắn, vì `PermissionRequest` không có `tool_use_id`;
+  - `endsAttention` quyết định sự kiện nào tắt cờ. `PreToolUse` của chính lần gọi đó không tắt cờ.
+- `server.js`:
+  - `agent.attention = { kind, since, detail, detailKey, detailArgs }` nằm trong snapshot. `attentionMessage` (message của Notification, cắt còn 200 ký tự) và `attentionCall` nằm trong `PRIVATE_AGENT_FIELDS`;
+  - `GET /session/attention?id=` cần page token;
+  - `sanitizeEvent` giữ thêm `notification_type` (≤ 64 ký tự), `message` (≤ 200 ký tự) và `is_interrupt`;
+  - thêm nhánh `PermissionRequest` và `Notification`. `permission_prompt` giữ nguyên cờ đã có, cùng `since`, nên không có thông báo thứ hai;
+  - cờ lỗi bật khi tool lỗi, khi subagent hoặc lần gọi gemini/agy kết thúc với lỗi. Cờ tắt khi có sự kiện mới, hoặc sau 2 phút (`CLAUDE_OFFICE_ERROR_ATTENTION_MS`);
+  - `Stop` của điều phối tắt cờ của chính nó và của các subagent foreground.
+- Sự kiện async đến muộn: `PermissionRequest` và `Notification` được so `ts` với sự kiện mới nhất **của chính agent đó** (`eventTs`), không so với cả phiên. Nhờ vậy, sự kiện mới hơn của một subagent chạy song song không làm rơi báo cáo của điều phối, và ngược lại.
+- `lib/hook-manifest.js`: thêm `PermissionRequest` và `Notification`, đều `async: true`, kèm giải thích ở đầu file.
+- Trang:
+  - `public/attention.js` (mới, thuần) đếm số phiên cần chú ý cho tiêu đề tab, chọn thông báo cần gửi (tag `${agentId}:${kind}:${since}`, mỗi phiên tối đa 1 thông báo / 30 s), và đổi nhãn thành "Đã duyệt?" sau 10 s;
+  - `public/app.js`:
+    - emote và viền: chờ duyệt dùng `exclamation` nhấp nháy, viền đỏ cam; câu hỏi dùng `idea`, rảnh lâu dùng `sleeps`, hạn mức dùng `cloud`;
+    - chip "Chờ duyệt · Bash: git push · 12s" trên thẻ sidebar, nút lọc "Cần chú ý (n)";
+    - thẻ "Cần chú ý" ở panel chi tiết, đọc message bằng page token;
+    - tiêu đề tab `(n) AgentOffice`;
+    - nút "Bật thông báo"; bấm vào thông báo thì focus tab và chọn đúng agent;
+  - `public/index.html`, `public/style.css`;
+  - 24 khóa mới trong cả ba file `public/locales/*.js`.
+- `scripts/simulate-events.cjs attention` (`npm run demo -- attention`): kịch bản chờ duyệt (kèm nhắc lại sau 6 s), câu hỏi, tool lỗi, rảnh lâu.
+- Tài liệu: `docs/hooks-setup.md` có mục mới "Chờ duyệt quyền, câu hỏi và thông báo"; `README.md` thêm tính năng, biến môi trường và ghi chú bảo mật.
+
+**Kiểm tra**
+
+- `test/attention.test.js`: 15 test, phủ đủ các mục ở phần Verification, cùng các trường hợp sau:
+  - sự kiện muộn;
+  - subagent chạy song song;
+  - từ chối quyền hoặc bấm Esc không bật cờ lỗi;
+  - cờ lỗi hết hạn;
+  - hook thật không in gì cho `PermissionRequest`/`Notification` dù đang có lệnh dừng mềm.
+- `OFFICE_TEST_PORT=4420 npm test`: 92/92 qua.
+- Chạy kịch bản `attention` trên server thử ở cổng 4420: cờ hiện đúng, `since` của Alpha giữ nguyên sau lời nhắc 6 s, `/state` không chứa message.
+- Chrome headless (`/?snapshot`, cả ba ngôn ngữ): tiêu đề `(3) AgentOffice`, chip, nút lọc, nút thông báo và `data-attn` đều đúng.
+- Máy thật: chạy `claude -p --settings <file tạm> --setting-sources project --permission-mode manual` với lệnh `git init` cần duyệt. Kết quả:
+  - `PermissionRequest` tới server 200 ms sau `PreToolUse`;
+  - hook không in gì;
+  - cờ tắt ở `Stop`;
+  - payload thật có `session_id, transcript_path, cwd, prompt_id, permission_mode, effort, hook_event_name, tool_name, tool_input, permission_suggestions` và không có `tool_use_id`.
+
+**Quyết định**
+
+- `elicitation_complete` và `elicitation_response` không bật cờ "question"; chúng tắt cờ đó. Các loại khác chỉ ghi log.
+- Snapshot không có `short(message, 80)`. Red team yêu cầu message chỉ ở server, nên cờ từ Notification không có `detail`, và trang đọc message qua GET cần token.
+- Cờ `quota` tắt theo quy tắc của `idle`: phiên có sự kiện mới là đã chạy tiếp.
+- `PostToolUseFailure` ngay sau một cờ chờ duyệt được coi là bị từ chối, nên không bật cờ lỗi. `is_interrupt` (Esc) cũng không bật cờ lỗi.
+- Trang không thông báo cho những gì đã có cờ lúc mở trang hoặc lúc kết nối lại; chỉ thông báo khi có chuyển trạng thái mới.
+- Tiêu đề tab đếm mọi loại cờ, kể cả rảnh lâu và hạn mức. Chỉ chờ duyệt, chờ trả lời, lỗi và xong việc mới gửi thông báo trình duyệt.
+
+**Còn lại trên máy thật (cần người bấm)**
+
+- Popup thông báo thật của Windows/trình duyệt: bấm "Bật thông báo", cho phép, chạy `npm run demo -- attention` (hoặc một phiên thật). Kiểm tra:
+  - thông báo hiện một lần;
+  - mở hai tab vẫn chỉ có một thông báo;
+  - bấm vào thông báo thì chọn đúng agent.
+- Phiên Claude tương tác: chạy một lệnh cần duyệt, bấm duyệt, và xem cờ "Chờ duyệt" tắt khi tool chạy xong. `claude -p` tự từ chối nên không thử được bước duyệt.

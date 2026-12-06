@@ -13,6 +13,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 - **Office map** with a Hall, a Lounge, an Info room and six rooms P1–P6. Each Claude session coordinates a room and its subagents sit at that room's desks. Agents can be moved to another room.
 - **Live status:** which tool an agent is using, whether it is waiting for subagents, done, or failed. The page also shows context used, tokens per minute, today's cost and the 5-hour block (from `ccusage`).
 - **Chat with open sessions:** a message from the page goes straight into the running Claude session, through the session's messaging channel or a hook-delivered inbox. A closed session is reopened with `claude --resume`. From the page you can also soft-stop a session, close it, or open a new one in Windows Terminal.
+- **Needs-you flags and notifications:** a session waiting for a permission, asking a question, idle for a while, out of quota or hitting an error is marked on the map and in the sidebar (with a "Needs you" filter), and the tab title counts them, e.g. `(2) AgentOffice`. With "Turn on notifications" the browser also notifies when a session waits for approval, asks, fails or finishes. The office only watches: it never approves or denies anything.
 - **Leaves when the terminal closes:** the server checks each session's `claude` process, so an agent leaves the map a few seconds after its terminal is closed.
 - **Gemini CLI and agy:**
   - When Claude calls `gemini` or `agy` from Bash or PowerShell, the call shows up as a robot.
@@ -63,7 +64,7 @@ Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). 
 |---|---|
 | `npm start` | Run the server (port 4317, listens on 127.0.0.1 only) |
 | `npm test` | Run all tests (`node --test`). Server tests use port 4394, or `OFFICE_TEST_PORT` |
-| `npm run demo` | Send simulated events to see the map move |
+| `npm run demo` | Send simulated events to see the map move (`npm run demo -- attention` plays the needs-you flags) |
 | `node lib/hook-manifest.js` | Print the hook configuration for Claude Code |
 
 ## Environment variables
@@ -81,6 +82,7 @@ Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). 
 | `CLAUDE_OFFICE_TZ` | Time zone for source polling schedules |
 | `CLAUDE_OFFICE_STALE_MS` | A Claude session with no known process id leaves after this much silence (default 30 min) |
 | `CLAUDE_OFFICE_LIVENESS_MS` | How often the `claude` processes are checked (default 5000 ms) |
+| `CLAUDE_OFFICE_ERROR_ATTENTION_MS` | How long a failed tool stays flagged when nothing else happens (default 2 min) |
 | `OFFICE_TEST_PORT` | Port for the server tests (default 4394) |
 
 ## Layout
@@ -102,6 +104,7 @@ plans/               Development plans and reports (written in Vietnamese)
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git.
 - The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own asset packs go in `data/assets/{characters,furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 packs and 20 MB in total. A character pack needs at least `idle`, `back`, `think` and `talk`.
+- The text of a Claude Code notification is not in the live snapshot; the page reads it with the page token. Browser notifications carry only the room, the session name and the kind of wait.
 - The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.
 
 ## Plans
