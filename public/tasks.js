@@ -11,7 +11,6 @@ const STATUS_LABEL = { new: 'AgentOffice.Tasks.Status.New', assigned: 'AgentOffi
   done: 'AgentOffice.Tasks.Status.Done', failed: 'AgentOffice.Tasks.Status.Failed' };
 // A label of one of the tables above: a resource key, a product name, or (unknown value) the value itself.
 const label = (table, value) => (table[value] ? t(table[value], null, table[value]) : value);
-const ROOM_COLORS = ['#B8CCE4', '#B7DFC7', '#D3BFE0', '#CBD2D6', '#D2C8C4', '#C9D9D3'];
 const DEPARTMENTS = 6;
 const HOME_DIR = 'd:\\brainstorm';
 
@@ -19,6 +18,7 @@ let state = {};            // last /events snapshot
 let tasks = [];            // last /tasks/list
 let listAt = 0;            // when the list was fetched
 let listRev = null;        // snapshot.tasks.rev the list matches
+let looksRev;              // snapshot.appearance.rev the room names and theme were applied for
 let filter = 'all';
 let detail = null;         // last /tasks/get for the open task
 let logFilter = 'all';
@@ -62,7 +62,8 @@ function timeOf(t, withSeconds) {
   return d.toDateString() === new Date().toDateString() ? hm : `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${hm}`;
 }
 const fullTime = ms => (ms ? new Date(ms).toLocaleString(i18nLocale()) : '—');
-const roomName = r => (/^dept\d$/.test(r || '') ? `P${Number(r.slice(4)) + 1}` : null);
+// A department's name as set on the appearance page (public/office-theme.js), or null for no room.
+const roomName = r => (/^dept\d$/.test(r || '') ? officeRoomName(state.appearance, r) : null);
 // Links are rendered only for http(s) URLs (the server filters too; this guards hand-edited data).
 const safeUrl = u => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? u : null);
 
@@ -158,7 +159,7 @@ function liveStatus(task) {
 
 function roomCell(task) {
   const c = sessionOf(task);
-  if (c) return `${c.dept === null ? t('AgentOffice.Room.Hall') : `P${c.dept + 1}`} · ${c.name}`;
+  if (c) return `${officeRoomName(state.appearance, c.dept === null ? 'hall' : `dept${c.dept}`)} · ${c.name}`;
   const r = roomName(task.room);
   if (!r) return null;
   if (task.status === 'running') return t(task.pending ? 'AgentOffice.Tasks.Room.Opening' : 'AgentOffice.Tasks.Room.Left', { room: r });
@@ -208,7 +209,7 @@ function renderKpis() {
   $('k-queued-sub').textContent = noRoom ? t('AgentOffice.Tasks.Kpi.NeedRoom', { n: noRoom }) : t('AgentOffice.Tasks.Kpi.NoQueue');
   const rooms = [...new Set(tasks.filter(t => t.status === 'running').map(t => {
     const c = sessionOf(t);
-    return c && c.dept !== null ? `P${c.dept + 1}` : roomName(t.room);
+    return c && c.dept !== null ? roomName(`dept${c.dept}`) : roomName(t.room);
   }).filter(Boolean))].sort();
   $('k-running-sub').textContent = rooms.length ? rooms.join(' · ') : '—';
   const s = state.sources;
@@ -320,7 +321,7 @@ function renderRoomOptions(task) {
     sel.replaceChildren(...Array.from({ length: DEPARTMENTS }, (_, k) => {
       const owner = ownerOf(k);
       const mine = owner && !!task.sessionId && owner.sessionKey === taskKey(task);
-      return h('option', { value: `dept${k}`, text: `P${k + 1} · ${owner ? owner.name + (mine ? t('AgentOffice.Tasks.Dispatch.OwnSession') : '') : t('AgentOffice.Tasks.Dispatch.EmptyRoom')}` });
+      return h('option', { value: `dept${k}`, text: `${roomName(`dept${k}`)} · ${owner ? owner.name + (mine ? t('AgentOffice.Tasks.Dispatch.OwnSession') : '') : t('AgentOffice.Tasks.Dispatch.EmptyRoom')}` });
     }));
     const firstFree = Array.from({ length: DEPARTMENTS }, (_, k) => k).find(k => !ownerOf(k));
     sel.value = keep || task.room || `dept${firstFree ?? 0}`;
@@ -333,10 +334,12 @@ function renderRoomPreview(task) {
   const k = Number($('d-room').value.slice(4));
   const owner = ownerOf(k);
   const mine = owner && task.sessionId && owner.sessionKey === taskKey(task);
-  const room = `P${k + 1}`;
+  const room = roomName(`dept${k}`);
   const text = !owner ? t('AgentOffice.Tasks.Preview.Free', { room })
     : t(mine ? 'AgentOffice.Tasks.Preview.Mine' : 'AgentOffice.Tasks.Preview.Swap', { room, name: owner.name });
-  $('d-room-preview').replaceChildren(h('span', { class: 'room-sq', style: `background:${ROOM_COLORS[k] || '#999'}` }), h('span', { text }));
+  const sq = h('span', { class: 'room-sq' });
+  sq.style.background = officeRoomColor(state.appearance, `dept${k}`);
+  $('d-room-preview').replaceChildren(sq, h('span', { text }));
 }
 
 function renderDirOptions(task) {
@@ -786,7 +789,10 @@ function connect() {
     try { state = JSON.parse(ev.data); } catch { return; }
     setConn(true);
     const rev = state.tasks ? state.tasks.rev : null;
-    if (rev !== listRev) scheduleList();
+    // Room names and the theme are set on the appearance page: a new rev redraws the list with them.
+    const looks = state.appearance ? state.appearance.rev : null;
+    if (looks !== looksRev) { looksRev = looks; applyOfficeTheme(state.appearance && state.appearance.theme); roomSig = null; scheduleList(); }
+    else if (rev !== listRev) scheduleList();
     if (!$('tb-board').hidden) renderBoard(false);
     if (detail && !$('tb-detail').hidden) {
       const head = state.log && state.log[0] ? state.log[0].id : null;

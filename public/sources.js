@@ -24,6 +24,7 @@ const statusText = st => t(STATUS_KEY[st], null, st);
 const $ = id => document.getElementById(id);
 let config = null;
 let owners = {};         // dept index -> coordinator name
+let looks = null;        // /state appearance: room names (public/office-theme.js) and the theme
 let current = null;      // channel shown in the form
 let testResult = {};     // channel -> { ok, message, pingMs }
 let formNote = '';
@@ -114,7 +115,7 @@ function renderDirectory() {
 // ---------- right column ----------
 function routeOptions(selected) {
   const opts = [['queue', t(`${S}Route.Queue`)]];
-  for (let d = 0; d < 6; d++) opts.push([`dept${d}`, t(`${S}Route.Room`, { room: `P${d + 1}`, owner: owners[d] || t(`${S}Route.EmptyRoom`) })]);
+  for (let d = 0; d < 6; d++) opts.push([`dept${d}`, t(`${S}Route.Room`, { room: officeRoomName(looks, `dept${d}`), owner: owners[d] || t(`${S}Route.EmptyRoom`) })]);
   return opts.map(([v, text]) => `<option value="${v}"${v === selected ? ' selected' : ''}>${esc(text)}</option>`).join('');
 }
 
@@ -539,8 +540,11 @@ async function loadOwners() {
     const state = await getJson('/state');
     const next = {};
     for (const a of state.agents || []) if (a.kind === 'claude' && a.dept != null) next[a.dept] = a.name;
-    const changed = JSON.stringify(next) !== JSON.stringify(owners);
+    const nextLooks = state.appearance && typeof state.appearance === 'object' ? state.appearance : null;
+    const changed = JSON.stringify(next) !== JSON.stringify(owners) || (nextLooks && nextLooks.rev) !== (looks && looks.rev);
     owners = next;
+    if (nextLooks && (!looks || nextLooks.rev !== looks.rev)) applyOfficeTheme(nextLooks.theme);
+    looks = nextLooks;
     // Refresh the route list without touching what the user is typing elsewhere.
     const sel = $('f-route');
     if (changed && sel) { const v = sel.value; sel.innerHTML = routeOptions(v); }
