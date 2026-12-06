@@ -19,10 +19,17 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 const TOKEN = crypto.randomBytes(32).toString('hex');
 const MSG_TOKEN = crypto.randomBytes(16).toString('hex');
 const PIPE = '\\\\.\\pipe\\LOCAL\\cc-msg-0123456789abcdef';
+// The inbox address Claude Code gives its hooks: a named pipe on Windows, a Unix socket (which must
+// exist and belong to the user) elsewhere.
+const INBOX = process.platform === 'win32' ? PIPE : path.join(tmp, 'cc-msg-0123456789abcdef.sock');
+const inboxListener = process.platform === 'win32' ? null : require('net').createServer().listen(INBOX);
 fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
 fs.writeFileSync(path.join(tmp, '.claude', '.office-hook-token'), TOKEN);
 
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+test.after(() => {
+  if (inboxListener) inboxListener.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 // Runs the hook with payload on stdin. Returns { code, stdout, stderr }.
 function runHook(payload, env = {}) {
@@ -71,7 +78,7 @@ const signedAnswer = make => (req, body) => {
 };
 
 const sessionStart = { hook_event_name: 'SessionStart', session_id: 'sess-a', cwd: tmp };
-const messagingEnv = { CLAUDE_CODE_MESSAGING_SOCKET: PIPE, CLAUDE_CODE_MESSAGING_TOKEN: MSG_TOKEN };
+const messagingEnv = { CLAUDE_CODE_MESSAGING_SOCKET: INBOX, CLAUDE_CODE_MESSAGING_TOKEN: MSG_TOKEN };
 
 test('signatures: request and reply differ, the reply is tied to the nonce and body', () => {
   const body = '{"a":1}';
@@ -171,7 +178,7 @@ test('the inbox address goes out only after a signed answer asks for it, and onl
     await runHook(sessionStart, messagingEnv);
     assert.deepStrictEqual(seen.map(s => s.path), ['/event', '/event/socket']);
     assert.ok(!seen[0].body.includes(MSG_TOKEN), 'the event itself never carries the messaging token');
-    assert.deepStrictEqual(JSON.parse(seen[1].body), { session_id: 'sess-a', socket: PIPE, token: MSG_TOKEN });
+    assert.deepStrictEqual(JSON.parse(seen[1].body), { session_id: 'sess-a', socket: INBOX, token: MSG_TOKEN });
     for (const bad of ['\\\\host\\pipe\\x', '\\\\.\\pipe\\..\\x', 'C:\\x']) {
       seen.length = 0;
       await runHook(sessionStart, { ...messagingEnv, CLAUDE_CODE_MESSAGING_SOCKET: bad });
@@ -262,7 +269,7 @@ test('the server checks signatures, freshness and replays, and signs its answers
       const r = await request('POST', '/event/socket', { headers: auth.signedHeaders(token, s).headers, raw: s });
       assert.strictEqual(r.status, 400, socket);
     }
-    const good = JSON.stringify({ session_id: 'srv-a', socket: PIPE, token: MSG_TOKEN });
+    const good = JSON.stringify({ session_id: 'srv-a', socket: INBOX, token: MSG_TOKEN });
     const accepted = await request('POST', '/event/socket', { headers: auth.signedHeaders(token, good).headers, raw: good });
     assert.strictEqual(accepted.status, 200);
     const state = await request('GET', '/state');

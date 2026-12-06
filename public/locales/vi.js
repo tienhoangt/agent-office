@@ -367,6 +367,8 @@ window.OFFICE_LOCALES.vi = {
   'AgentOffice.Error.RenameSaveFailed': 'Không lưu được tên session',
   'AgentOffice.Error.BadDir': 'Thư mục không hợp lệ',
   'AgentOffice.Error.DirMissing': 'Thư mục không tồn tại',
+  'AgentOffice.Error.NoTerminal': 'Không tìm thấy terminal để mở. Cách sửa: đặt biến môi trường TERMINAL hoặc CLAUDE_OFFICE_TERMINAL (tên terminal, hoặc mẫu argv JSON có "{cmd}"), rồi khởi động lại AgentOffice',
+  'AgentOffice.Error.BadTerminal': 'CLAUDE_OFFICE_TERMINAL không hợp lệ: cần tên terminal, hoặc mẫu argv JSON có đúng một phần tử "{cmd}"',
   'AgentOffice.Error.BadPrompt': 'Prompt không hợp lệ',
   'AgentOffice.Error.PidUnknown': 'Chưa biết PID của phiên này',
   'AgentOffice.Error.KillInProgress': 'Đang đóng phiên này, đợi chút',

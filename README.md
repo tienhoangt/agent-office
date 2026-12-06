@@ -12,7 +12,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 
 - **Office map** with a Hall, a Lounge, an Info room and six rooms P1–P6. Each Claude session coordinates a room and its subagents sit at that room's desks. Agents can be moved to another room.
 - **Live status:** which tool an agent is using, whether it is waiting for subagents, done, or failed. The page also shows context used, tokens per minute, today's cost and the 5-hour block (from `ccusage`).
-- **Chat with open sessions:** a message from the page goes straight into the running Claude session, through the session's messaging channel or a hook-delivered inbox. A closed session is reopened with `claude --resume`. From the page you can also soft-stop a session, close it, or open a new one in Windows Terminal.
+- **Chat with open sessions:** a message from the page goes straight into the running Claude session, through the session's messaging channel or a hook-delivered inbox. A closed session is reopened with `claude --resume`. From the page you can also soft-stop a session, close it, or open a new one in a terminal window (Windows Terminal, macOS Terminal/iTerm, or a Linux terminal).
 - **Needs-you flags and notifications:** a session waiting for a permission, asking a question, idle for a while, out of quota or hitting an error is marked on the map and in the sidebar (with a "Needs you" filter), and the tab title counts them, e.g. `(2) AgentOffice`. With "Turn on notifications" the browser also notifies when a session waits for approval, asks, fails or finishes. The office only watches: it never approves or denies anything.
 - **Leaves when the terminal closes:** the server checks each session's `claude` process, so an agent leaves the map a few seconds after its terminal is closed.
 - **Gemini CLI and agy:**
@@ -36,9 +36,22 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 ## Requirements
 
 - Node.js 18 or newer.
-- Windows 10/11 for everything: opening terminals, finding process ids, watching agy. The map and hooks work elsewhere.
+- Windows 10/11, macOS or Linux. See [OS support](#os-support) for what has been checked where.
 - Claude Code. Chat through the session messaging channel on Windows needs v2.1.234 or newer.
 - Optional: a global `ccusage` install for cost. Without it the office falls back to `npx`, which is slower and shows a warning. Optionally `gemini` and `agy`.
+
+## OS support
+
+| Feature | Windows | Linux | macOS |
+|---|---|---|---|
+| Map, hooks, chat through the hook inbox | checked | tested in a container | tests only |
+| Open a terminal (new session, resume, task) | Windows Terminal, else PowerShell (checked) | `$TERMINAL`, then `x-terminal-emulator`, `gnome-terminal`, `konsole`, `kitty`, `alacritty`, `xterm` (tested with a fake terminal) | Terminal.app, or iTerm with `CLAUDE_OFFICE_TERMINAL=iterm` (tests only) |
+| Find the `claude` process, leave when the terminal closes | CIM (checked) | `/proc` (tested in a container) | `ps` (tests with sample output) |
+| Close a session | `taskkill /T` (checked) | `SIGTERM`, then `SIGKILL` to its process group (tested in a container) | same as Linux (tests only) |
+| Chat through the session messaging channel | named pipe (checked) | Unix socket (tested in a container with a fake session) | Unix socket (tests only) |
+| Watch agy opened in its own terminal | CIM (checked) | `/proc` (tested with a fake `agy` process) | `ps` (tests only); agy's data folder is assumed to be `~/.gemini/antigravity-cli` |
+
+"Tests only" means unit tests with sample data; it has not been run on a real machine yet. On macOS and Linux there are no default session folders: set `CLAUDE_OFFICE_ROOTS`. A process is always matched by its pid and start time before it is killed, so a reused pid is never touched.
 
 ## Setup
 
@@ -75,7 +88,8 @@ Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). 
 | `CLAUDE_OFFICE_DATA_DIR` | Data folder (default `data/`) |
 | `CLAUDE_OFFICE_PROJECTS_DIR` | Claude Code transcript folder (default `~/.claude/projects`) |
 | `CLAUDE_OFFICE_ROOTS` | Folders sessions may run in, separated by `;` |
-| `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` |
+| `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` (macOS/Linux: path to `claude`) |
+| `CLAUDE_OFFICE_TERMINAL` | macOS/Linux: the terminal to open, by name or path (macOS: `terminal` or `iterm`), or a JSON argv template with one `"{cmd}"` element, e.g. `["wezterm","start","--","{cmd}"]` |
 | `CLAUDE_OFFICE_INBOX=0` | Turn off the hook-delivered inbox |
 | `CLAUDE_OFFICE_SOCKET=0` | Turn off delivery through the session messaging channel |
 | `CLAUDE_OFFICE_AGY_HOME` | agy data folder; `off` turns agy watching off |

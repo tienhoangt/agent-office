@@ -64,6 +64,8 @@ const { ATTENTION_EVENTS, notificationKind, toolKey, endsAttention } = require('
 const hookAuth = require('./lib/hook-auth');
 const { createInbox, wrapMessage: inboxWrap, idsIn: inboxIdsIn, hhmm: hhmmText } = require('./lib/session-inbox');
 const claudeLaunch = require('./lib/claude-launch');
+const terminalLaunch = require('./lib/terminal-launch');
+const platformProcess = require('./lib/platform-process');
 const { msg, isMsg, roomArg, labelError, errorMsg, keyed } = require('./lib/labels');
 const { sessionsToRemove } = require('./lib/session-liveness');
 const SERVER_STARTED_AT = Date.now();
@@ -955,7 +957,7 @@ function handleEvent(p, ts = null, nonce = null) {
 // as before. CLAUDE_OFFICE_SOCKET=0 turns off only the delivery through Claude Code's own inbox
 // socket (the server then ignores /event/socket and never asks a hook for it).
 const INBOX_ON = process.env.CLAUDE_OFFICE_INBOX !== '0';
-const SOCKET_ON = INBOX_ON && process.env.CLAUDE_OFFICE_SOCKET !== '0' && process.platform === 'win32';
+const SOCKET_ON = INBOX_ON && process.env.CLAUDE_OFFICE_SOCKET !== '0';
 // Hook output text cap: one message of up to MESSAGE_MAX characters plus its fixed header always
 // fits (Claude Code itself takes up to 10,000).
 const HOOK_TEXT_MAX = 4200;
@@ -1126,56 +1128,15 @@ function tokenEquals(given, expected) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function powershellJson(script, timeout = 8000) {
-  return new Promise(resolve => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-      { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
-        if (err) return resolve(null);
-        try { resolve(JSON.parse(stdout)); } catch { resolve(null); }
-      });
-  });
-}
-
-// Creation time of a process (FILETIME as a string), so a reused pid can be told apart.
-const CREATED_COLUMN = "@{n='Created';e={if ($_.CreationDate) { [string]$_.CreationDate.ToFileTimeUtc() }}}";
-
-// A hook runs as claude.exe -> shell -> node (hook). The hook sends its parent pid; walk up from
-// there to the claude.exe process, one process per query (at most 6), instead of listing every
-// process. This only works while the hook's process chain is alive, which is why the SessionStart
-// hook does the same walk itself and sends the result (see hooks/send-event.cjs).
-// Returns { pid, created } or null.
-async function findClaudePid(startPid) {
-  if (!IS_WINDOWS || !startPid) return null;
-  const row = await powershellJson(
-    `$id = ${Number(startPid)}; for ($i = 0; $i -lt 6 -and $id; $i++) { `
-    + `$p = Get-CimInstance Win32_Process -Filter "ProcessId=$id"; if (-not $p) { break }; `
-    + `if ($p.Name -match '^claude(\\.exe)?$') { $p | Select-Object ProcessId,${CREATED_COLUMN} | ConvertTo-Json -Compress; exit }; `
-    + `$id = $p.ParentProcessId }; '{}'`, 30000);
-  return row && row.ProcessId ? { pid: row.ProcessId, created: row.Created || null } : null;
-}
-
-// One process: { Name, Created }, {} when there is no such process, null when the query failed.
-// The query can take over 10 s on a busy machine, hence the long timeout.
-function processInfo(pid) {
-  return powershellJson(
-    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}'; `
-    + `if ($p) { $p | Select-Object Name,${CREATED_COLUMN} | ConvertTo-Json -Compress } else { '{}' }`, 30000);
-}
-
-// Before killing or reopening a session: 'gone' | 'claude' | 'other' | 'unknown'. A failed or
-// timed-out query is 'unknown', never "gone". With a known creation time, a claude.exe that reuses
-// the pid of the original process counts as 'other'.
-async function claudeProcessState(pid, created) {
-  pid = Number(pid);
-  if (!Number.isInteger(pid) || pid <= 0) return 'gone';
-  try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') return 'gone'; }
-  const info = await processInfo(pid);
-  if (!info || typeof info !== 'object') return 'unknown';
-  if (!info.Name) return 'gone';
-  if (!/^claude(\.exe)?$/i.test(info.Name)) return 'other';
-  if (created && info.Created && String(info.Created) !== String(created)) return 'other';
-  return 'claude';
-}
+// Process queries (lib/platform-process.js): CIM through PowerShell on Windows, /proc or ps on
+// macOS and Linux. A hook runs as claude -> shell -> node (hook); the hook sends its parent pid and
+// findClaudePid walks up from there to the claude process. This only works while the hook's
+// process chain is alive, which is why the SessionStart hook does the same walk itself and sends
+// the result (see hooks/send-event.cjs). processInfo: { name, created }, {} when there is no such
+// process, null when the query failed. claudeProcessState: 'gone' | 'claude' | 'other' | 'unknown'
+// before killing or reopening a session; a failed query is 'unknown', never "gone", and a claude
+// that reuses the pid of the original process (other start time) is 'other'.
+const { findClaudePid, processInfo, processState: claudeProcessState } = platformProcess;
 
 // The pid of a session's claude process. Claude Code gives its hooks CLAUDE_PID (the hook forwards
 // it as X-Office-Claude-Pid); a newer value replaces an older one. Without it, walk up from the
@@ -1193,7 +1154,7 @@ async function trackClaudePid(claude, headers) {
     broadcast();
     const info = await processInfo(claudePid);
     // Only if no newer pid arrived meanwhile.
-    if (claude.pid === claudePid && info && /^claude(\.exe)?$/i.test(info.Name || '')) claude.pidCreated = info.Created || null;
+    if (claude.pid === claudePid && platformProcess.isClaudeProcess(info)) claude.pidCreated = info.created || null;
     return;
   }
   const ppidHeader = String(headers['x-office-hook-ppid'] || '');
@@ -1234,11 +1195,14 @@ function allowedRoots() {
 }
 
 // dir is one of the allowed roots or inside one (compared as text, before touching the disk).
+// Case is ignored only where the file system usually ignores it (Windows, macOS): on Linux /a/Proj
+// and /a/proj are different folders.
+const foldCase = process.platform === 'linux' ? s => s : s => s.toLowerCase();
 function underAllowedRoot(dir) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)) return false;
-  const d = path.resolve(dir).toLowerCase();
+  const d = foldCase(path.resolve(dir));
   return allowedRoots().some(r => {
-    const root = path.resolve(r).toLowerCase();
+    const root = foldCase(path.resolve(r));
     return d === root || d.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
   });
 }
@@ -1257,8 +1221,13 @@ function checkLaunchDir(dir) {
 
 // The program that runs claude (lib/claude-launch.js): CLAUDE_OFFICE_CLAUDE_EXE, else the native
 // install, else claude.exe on PATH, else an npm claude.cmd resolved to the program it starts (never
-// run through cmd.exe). Throws an error that says how to fix it.
+// run through cmd.exe). macOS/Linux: lib/terminal-launch.js. Throws an error that says how to fix it.
 function claudeProgram() {
+  if (!IS_WINDOWS) {
+    return terminalLaunch.resolveClaudeUnix({
+      override: process.env.CLAUDE_OFFICE_CLAUDE_EXE || '', homedir: os.homedir(), pathEnv: process.env.PATH || '',
+    });
+  }
   return claudeLaunch.resolveClaude({
     override: process.env.CLAUDE_OFFICE_CLAUDE_EXE || '', homedir: os.homedir(), pathEnv: process.env.PATH || '',
     nodeExe: process.execPath,
@@ -1273,6 +1242,8 @@ const LAUNCH_MARKER = claudeLaunch.LAUNCH_MARKER;
 // is not put on it: it goes to a temp file that the (short) -EncodedCommand script reads and deletes
 // before starting claude (lib/claude-launch.js). Nothing but the fixed title and the base64 script
 // reaches the cmd.exe line; the prompt only ever reaches the argv of an .exe.
+// macOS/Linux (lib/terminal-launch.js): the terminal is spawned from an argv without a shell and runs
+// a fixed script that reads and deletes the same temp file, then execs claude.
 // marker (hex): set as CLAUDE_OFFICE_MARKER for claude; its hooks forward it so the server can tie
 // the new session to whoever opened it (lib/tasks.js).
 function openSession({ dir, prompt, resume, marker } = {}) {
@@ -1281,12 +1252,22 @@ function openSession({ dir, prompt, resume, marker } = {}) {
   if (resume && externalSessions.hasSessionId(String(resume))) throw labelError(CLAUDE_ONLY);
   if (prompt !== undefined && prompt !== null && typeof prompt !== 'string') throw labelError('AgentOffice.Error.BadPrompt');
   const program = claudeProgram();
+  // Unix: the terminal is chosen before the prompt file is written, so a missing one leaves nothing.
+  const unixCmd = IS_WINDOWS ? null : promptFile => terminalLaunch.commandArgv({ dir, exe: program.exe, args: program.args, resume, promptFile, marker });
+  if (unixCmd) terminalLaunch.terminalArgv(unixCmd(null)); // throws when no terminal can be used
   let promptFile = null;
   if (prompt) {
     promptFile = path.join(os.tmpdir(), `claude-office-prompt-${crypto.randomBytes(8).toString('hex')}.txt`);
     fs.writeFileSync(promptFile, prompt, { encoding: 'utf8', mode: 0o600 });
     const file = promptFile;
     setTimeout(() => fs.rm(file, { force: true }, () => {}), PROMPT_FILE_TTL_MS).unref();
+  }
+  if (unixCmd) {
+    const [exe, ...argv] = terminalLaunch.terminalArgv(unixCmd(promptFile));
+    const child = spawn(exe, argv, { cwd: dir, detached: true, stdio: 'ignore', shell: false });
+    child.on('error', e => console.error('terminal launch failed:', e.message)); // must not crash the server
+    child.unref();
+    return;
   }
   const script = claudeLaunch.launchScript({ dir, exe: program.exe, args: program.args, resume, promptFile, marker });
   const hasWt = fs.existsSync(path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', 'wt.exe'));
@@ -1308,19 +1289,11 @@ async function killSession(c) {
     const state = await claudeProcessState(pid, c.pidCreated);
     if (state === 'unknown') throw labelError('AgentOffice.Error.ProcessUnknown');
     if (state !== 'claude') throw labelError('AgentOffice.Error.ProcessNotClaude');
-    // taskkill /T also ends what the session started (shells, MCP servers). Its exit code is not
-    // reliable (non-zero when a child is already gone), so check the process itself afterwards and
-    // end it directly (TerminateProcess) if it is still there.
-    await new Promise(resolve => {
-      execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 20000 }, () => resolve());
-    });
-    // EPERM means the process exists but belongs to someone else: still alive.
-    const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-    if (alive()) {
-      try { process.kill(pid); } catch { /* exited meanwhile, or not ours */ }
-      await new Promise(r => setTimeout(r, 500));
-    }
-    if (alive()) throw labelError('AgentOffice.Error.KillFailed');
+    // Windows: taskkill /T, then TerminateProcess. Unix: SIGTERM, then SIGKILL (to the process
+    // group when claude leads it), each only while pid and start time still match.
+    const result = await platformProcess.killTree(pid, c.pidCreated);
+    if (result === 'mismatch') throw labelError('AgentOffice.Error.ProcessNotClaude');
+    if (result !== 'gone') throw labelError('AgentOffice.Error.KillFailed');
     addLog(c, msg('AgentOffice.Log.SessionKilled', { pid }), 'idle');
     removeSession(c.sessionId);
   } finally {
@@ -1970,7 +1943,7 @@ function handleSocketPost(req, res) {
     if (!SOCKET_ON) return { ok: true, ignored: true };
     const sid = body.session_id;
     if (typeof sid !== 'string' || !SESSION_ID.test(sid)) throw new Error('invalid session_id');
-    if (!hookAuth.isLocalPipe(body.socket)) throw new Error('invalid socket');
+    if (!platformProcess.isInboxAddress(body.socket)) throw new Error('invalid socket');
     if (!hookAuth.isMessagingToken(body.token)) throw new Error('invalid token');
     const c = agents.get(claudeId(sid));
     if (!c || c.provider !== 'claude') return { ok: true, ignored: true };
@@ -2104,10 +2077,10 @@ function takeMessageSlot(sessionId) {
 const SOCKET_WRITE_MS = 3000;
 function writeToSocket(target, text) {
   return new Promise(resolve => {
-    if (!target || !hookAuth.isLocalPipe(target.socket) || !hookAuth.isMessagingToken(target.token)) return resolve(false);
+    if (!target || !platformProcess.isInboxAddress(target.socket) || !hookAuth.isMessagingToken(target.token)) return resolve(false);
     let done = false;
     const finish = ok => { if (!done) { done = true; clearTimeout(timer); sock.destroy(); resolve(ok); } };
-    const sock = net.connect(target.socket);
+    const sock = net.connect({ path: target.socket });
     const timer = setTimeout(() => finish(false), SOCKET_WRITE_MS);
     sock.on('error', () => finish(false));
     sock.on('connect', () => {

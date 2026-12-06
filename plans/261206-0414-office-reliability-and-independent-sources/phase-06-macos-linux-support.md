@@ -1,7 +1,7 @@
 ---
 phase: 6
 title: "Hỗ trợ macOS và Linux"
-status: todo
+status: in-progress
 priority: P2
 effort: "2-3d"
 dependencies: [3, 4]
@@ -98,3 +98,73 @@ Quyết định của chủ nhân (2026-12-06): làm thành một phase riêng, 
 - **Rủi ro chèn lệnh:** script mở terminal trên Unix nhận tham số từ người dùng. Giảm rủi ro bằng cách: prompt chỉ đi qua file tạm, argv không qua shell, thư mục phiên qua `underAllowedRoot`.
 - **Rủi ro kill nhầm:** pid trên Unix bị dùng lại nhanh. Luôn so cả thời điểm bắt đầu.
 - **Rollback:** các nhánh Windows giữ nguyên. Đặt `CLAUDE_OFFICE_SOCKET=0` hoặc gỡ adapter Unix là quay về hành vi cũ trên macOS/Linux, tức chỉ có bản đồ và hook.
+
+## Kết quả khi làm (2026-12-06)
+
+**Đã làm**
+
+- `lib/platform-process.js` (mới): liệt kê tiến trình, đi ngược tới `claude`, thông tin một PID, trạng thái trước khi kill hoặc mở lại, `killTree`, kiểm tra địa chỉ kênh nhận tin.
+  - Windows giữ nguyên các truy vấn CIM, chỉ chuyển từ `server.js` và hook sang đây.
+  - Linux đọc `/proc`. macOS, hoặc Linux không có `/proc`, chạy `ps`.
+  - `ps` chạy hai lần (`pid,ppid,pgid,lstart,args` và `pid,comm`) rồi ghép theo PID. Lý do: `comm` có thể chứa khoảng trắng (macOS in cả đường dẫn), nên không tách an toàn được một dòng có cả `comm` lẫn `args`.
+  - Nhận diện `claude`: tên `claude`/`claude.exe`, file trong `~/.local/share/claude/versions/`, hoặc `node`/`bun` chạy `@anthropic-ai/claude-code`.
+  - "Cùng tiến trình" = PID + thời điểm bắt đầu (epoch ms trên Unix, FILETIME trên Windows).
+- `lib/terminal-launch.js` (mới):
+  - Linux: `CLAUDE_OFFICE_TERMINAL`, rồi `$TERMINAL`, `x-terminal-emulator`, `gnome-terminal`, `konsole`, `kitty`, `alacritty`, `xterm`.
+  - macOS: `osascript` mở Terminal.app; dùng iTerm khi chọn `CLAUDE_OFFICE_TERMINAL=iterm` và iTerm đã cài.
+  - `CLAUDE_OFFICE_TERMINAL` nhận tên, đường dẫn hoặc mẫu argv JSON có đúng một `"{cmd}"`.
+  - Terminal chạy một script `/bin/sh` cố định. Script nhận thư mục, file prompt, marker và argv của claude qua tham số vị trí; đọc rồi xóa file prompt (`0600`), sau đó `exec` claude. Prompt không bao giờ nằm trên argv.
+  - Tìm `claude` theo thứ tự: `CLAUDE_OFFICE_CLAUDE_EXE`, `~/.local/bin/claude`, `~/.claude/local/claude`, rồi `PATH`.
+  - Thêm khóa lỗi `AgentOffice.Error.NoTerminal` và `AgentOffice.Error.BadTerminal` vào cả 3 file locale.
+- `server.js`:
+  - Dùng hai lib trên thay cho các nhánh Windows: `findClaudePid`, `processInfo`, `claudeProcessState`, `openSession`, `killSession`.
+  - `SOCKET_ON` bật trên mọi OS. Kết nối socket bằng `net.connect({ path })`.
+  - `underAllowedRoot` phân biệt chữ hoa, chữ thường trên Linux.
+- `hooks/send-event.cjs`: dò PID qua `findClaudePidSync`. Nhận Unix socket (`lstat`: phải là socket, đúng uid, không nhận symlink).
+- `lib/agy-watch.js`: trên macOS/Linux liệt kê tiến trình `agy` qua `listProcesses()`.
+- Tài liệu: thêm bảng tính năng × OS vào `README.md`, thêm mục "macOS và Linux" vào `docs/hooks-setup.md`.
+- Test:
+  - Thêm `test/platform-process.test.js` (12 test) và `test/terminal-launch.test.js` (7 test).
+  - Sửa 3 test cũ đang giả định Windows. Hợp đồng đổi có chủ ý: trên Unix, kênh nhận tin là Unix socket.
+    - `hook-auth`: địa chỉ kênh lấy theo OS.
+    - `chat-inbox`: test socket chạy trên cả Unix.
+    - `claude-launch`: test `node.exe` + `cli.js` chỉ chạy trên Windows.
+
+**Khảo sát**
+
+- Claude Code 2.1.337 cài bằng npm trong container Linux chạy với tên tiến trình `claude` (`comm` = `claude`, `args` = `claude`).
+- Trong binary, địa chỉ kênh nhận tin là `\.\pipe\...` trên Windows và một đường dẫn file ở nơi khác. `CLAUDE_PID` có trong danh sách biến môi trường và các script shell của Claude Code. Chưa chạy được hook của Claude thật trên Linux vì container không có tài khoản, nên hook vẫn giữ đường đi ngược cây tiến trình làm dự phòng.
+
+**Kiểm**
+
+- Windows: `npm test` qua 121, bỏ qua 5, lỗi 0. Đã chạy thật `findClaudePid`, `findClaudePidSync`, `processInfo` và `processState` trên chính phiên Claude đang chạy: đúng PID, `claude.exe`; start time sai cho ra `other`.
+- Linux thật (Docker, `node:22`, chạy bằng user `node`): bộ test qua 124, bỏ qua 2, lỗi 0. Lưu ý: Node 22 không nhận `node --test test/` nên lệnh đã chạy là `node --test test/*.test.js`.
+- Linux end-to-end với server thật trên cổng 4431 trong container, qua cả 7 bước:
+  1. `/session/new` qua `x-terminal-emulator` giả: argv không có prompt; claude giả nhận đúng `-- <prompt>`, đúng thư mục; file prompt đã bị xóa.
+  2. Hook không có `CLAUDE_PID` đi ngược `/proc` và tìm đúng PID.
+  3. Hook gửi địa chỉ Unix socket.
+  4. `/session/message` đi qua socket (`via: socket`).
+  5. Tiến trình `agy` giả được thấy (`mode: process`, 1 phiên).
+  6. `/session/kill` kết thúc tiến trình, agent rời văn phòng.
+  7. Kill -9 claude giả: agent rời sau khoảng 4 giây.
+- Đã dừng và xóa container cùng image `node:22`, rồi tắt Docker Desktop (do agent bật).
+
+**Quyết định**
+
+- `ps` chạy hai lần thay vì một (lý do ở trên).
+- Linux dùng `/proc` trước, đổi `starttime` ra epoch ms với `USER_HZ = 100`.
+- Unix chỉ gửi tín hiệu cho cả nhóm tiến trình khi `pgid == pid` của claude. Nếu không, nhóm đó là job của shell người dùng.
+- Không thêm thư mục gốc mặc định cho macOS/Linux: phải đặt `CLAUDE_OFFICE_ROOTS`.
+- Thư mục dữ liệu `agy` trên macOS/Linux giữ là `~/.gemini/antigravity-cli`, chưa xác nhận. Nếu sai thì module tự rơi về chế độ theo hoạt động gần đây.
+
+**Chờ máy Mac**
+
+- Mở Terminal.app và iTerm thật qua `osascript`.
+- `ps` thật: dò PID, kill theo nhóm.
+- Kênh nhận tin Unix socket với Claude Code thật.
+- Thư mục và tên tiến trình của `agy`.
+
+**Chờ Linux có desktop và tài khoản Claude**
+
+- Mở terminal thật (gnome-terminal, ...).
+- Hook của Claude Code thật: `CLAUDE_PID`, `CLAUDE_CODE_MESSAGING_SOCKET`.

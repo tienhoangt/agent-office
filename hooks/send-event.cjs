@@ -19,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const auth = require('../lib/hook-auth');
+const platformProcess = require('../lib/platform-process');
 
 const TOKEN_FILE = path.join(os.homedir(), '.claude', '.office-hook-token'); // written by server.js
 const TIMEOUT_MS = 3000;
@@ -104,19 +105,12 @@ function payloadIds(body) {
   return { event: event || '', session: session || '' };
 }
 
-// The claude.exe pid, found by walking up from this hook's parent while the chain is still alive
+// The claude pid, found by walking up from this hook's parent while the chain is still alive
 // (the server cannot do it later: once the hook exits, the chain is gone). Only on SessionStart,
 // which is registered async (lib/hook-manifest.js), so Claude does not wait for this.
+// lib/platform-process.js: CIM on Windows, /proc or ps on macOS and Linux.
 function claudePidByWalk() {
-  if (process.platform !== 'win32') return null;
-  const script = `$id = ${process.ppid}; for ($i = 0; $i -lt 6 -and $id; $i++) { `
-    + '$p = Get-CimInstance Win32_Process -Filter "ProcessId=$id"; if (-not $p) { break }; '
-    + "if ($p.Name -match '^claude(\\.exe)?$') { $p.ProcessId; break }; $id = $p.ParentProcessId }";
-  try {
-    const out = require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-      { timeout: PID_WALK_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-    return /^\d{1,10}$/.test(out) ? out : null;
-  } catch { return null; }
+  return platformProcess.findClaudePidSync(process.ppid, PID_WALK_MS);
 }
 
 // One signed POST. done(err, { status, json }) where json is set only when the reply signature
@@ -212,7 +206,7 @@ function main() {
     function sendInbox(sessionId, next) {
       const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET || '';
       const msgToken = process.env.CLAUDE_CODE_MESSAGING_TOKEN || '';
-      if (process.env.CLAUDE_OFFICE_SOCKET === '0' || !sessionId || !auth.isLocalPipe(socket) || !auth.isMessagingToken(msgToken)) return next();
+      if (process.env.CLAUDE_OFFICE_SOCKET === '0' || !sessionId || !platformProcess.isInboxAddress(socket) || !auth.isMessagingToken(msgToken)) return next();
       const data = JSON.stringify({ session_id: sessionId, socket, token: msgToken });
       post(target, token, `${base}/socket`, data, {}, TIMEOUT_MS, () => next());
     }
