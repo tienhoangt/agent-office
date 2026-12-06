@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Thống kê chi phí và token theo dự án, theo ngày"
-status: todo
+status: done
 priority: P2
 effort: "1.5d"
 dependencies: [2, 4]  # chỉ để ánh xạ tên dự án; nếu chưa có thì hiện tên mã hóa
@@ -63,3 +63,24 @@ Có trang "Chi phí" cho xem chi phí và token theo ngày, theo dự án và th
 
 - Rủi ro: ccusage đổi format JSON giữa các phiên bản. Office ghim tối thiểu 20.1, kiểm tra field khi đọc, và nếu thiếu field thì hiện "Không đọc được báo cáo ccusage (phiên bản X)".
 - Rollback: gỡ trang usage. Phần chi phí trên trang chính vẫn chạy như cũ.
+
+## Kết quả khi làm (2026-12-06)
+
+**Đã làm:**
+- `lib/ccusage.js`: chuyển nguyên `runCcusage`/`ccusageCommand`/kiểm tra phiên bản từ `server.js` (làn live giữ nguyên hành vi: bản global, thiếu thì `npx` kèm cảnh báo). Thêm `runAnalytics(agent, args)` cho làn analytics: chỉ `claude`/`codex`, bắt buộc ccusage (global hoặc `CCUSAGE_CLI`) có phiên bản đọc được và ≥ 20.1, chạy thẳng bằng `node`, không bao giờ `npx`/`shell`, timeout 120 s; thiếu hoặc cũ thì lỗi `AgentOffice.Usage.CcusageRequired` ("Cần cài ccusage ≥ 20.1 (npm i -g ccusage)").
+- `lib/usage-analytics.js`: parse `claude daily --instances` (kiểm tra `projects`, `date`, `totalCost`; sai thì "Không đọc được báo cáo ccusage (phiên bản X)"), chỉ tính model `claude-*`; parse `codex daily` (`costUSD` hoặc `totalCost`, ngày ISO/`YYYYMMDD`/dạng chữ). Làn analytics: một tiến trình mỗi lúc (gọi trong lúc chạy thì dùng chung), chờ khi `costs.running`/`costs.blockRunning`, Claude rồi mới Codex (Codex chỉ chạy khi có `~/.codex/sessions` hoặc `CODEX_HOME`; lỗi Codex để trống phần Codex, không hỏng phần Claude). Chạy khi khởi động nếu cache cũ hơn 30 phút, sau đó mỗi 30 phút khi có trang chính (SSE) hoặc trang usage đang mở. "Làm mới" ngay sau một lần chạy (< 30 s) bị bỏ qua. Cache `data/usage-cache.json`, alias `data/usage-aliases.json` (chỉ một chỗ). Tên dự án: thư mục mã hóa → `cwd` của phiên mới nhất trong chỉ mục phiên.
+- `server.js` (sửa nhỏ): dùng `createCcusage`, thêm module usage (`GET /usage`, `POST /usage/refresh`, `POST /usage/alias`, đều cần page token), `usage.html` vào `TOKEN_PAGES`.
+- `public/usage.html|js|css`: thẻ hôm nay / 7 / 30 ngày so với kỳ trước, biểu đồ cột chồng SVG tự vẽ (7 dự án lớn nhất + "Khác", Codex chồng trên cùng), bảng dự án (bấm dòng để lọc, nút "Đặt tên"), bảng model, chuyển USD/token. Mọi chữ qua `textContent`/`createElementNS`. Nút "Chi phí" trên thanh điều hướng của mọi trang. 51 khóa i18n ở cả ba locale.
+- README, `docs/labels-i18n.md`.
+
+**Quyết định:**
+- Lấy 60 ngày (30 ngày hiện + 30 ngày trước) để thẻ 30 ngày so được với kỳ trước; trang chỉ hiện 30 ngày.
+- Thẻ tổng chỉ tính Claude; Codex có thẻ riêng và một lớp "Codex (tổng)" trên biểu đồ.
+- `CCUSAGE_CLI` chỉ định rõ vẫn phải ≥ 20.1 với làn analytics (làn live vẫn dùng nó bất kể phiên bản như trước).
+- Không có skill `dataviz` trong máy; bảng màu chọn theo Okabe-Ito (phân biệt được khi mù màu), "Khác" màu xám.
+
+**Test:** `test/usage-analytics.test.js` 18 test (fixture `test/fixtures/ccusage-claude-daily.json` lấy từ một lần chạy ccusage 20.1.2 thật, tên dự án đã thay bằng `project-N`; tổng ngày = tổng các dự án; chỉ `claude-*`; Codex rỗng/lỗi/sai format; 5 lần refresh = 1 tiến trình; chờ làn live; alias `<svg onload=…>`; server thật với ccusage giả: block 5 giờ cập nhật trong lúc báo cáo 30 ngày đang chạy, khởi động lại trả cache < 1 s không chạy ccusage). `npm test` (cổng 4420): 281 test, 276 pass, 5 skip, 0 fail.
+
+**Thử thật trên máy này:** máy không có ccusage global (chỉ có 20.1.2 trong cache npx), nên chạy server cổng 4420 với `CCUSAGE_CLI` trỏ vào bản đó, transcript thật, data tạm: 8 dự án, cả 8 ánh xạ được ra đường dẫn thật qua chỉ mục, tổng dự án = thẻ 30 ngày; "Làm mới" ngay sau lần chạy bị bỏ qua rồi chạy được sau 30 s; `/debug/perf` event loop p99 ≈ 20 ms. Edge headless: trang hiện số liệu, alias `<svg onload=alert(1)><b>x</b>` hiện dạng chữ ở bảng, chú thích và tooltip biểu đồ.
+
+**Còn lại:** dữ liệu ccusage trên máy này nhỏ (một lần chạy ~0,1 s), nên chưa đo được event loop khi ccusage chạy lâu ~20 s trên máy nhiều transcript. Field JSON của `ccusage codex daily` khi có dữ liệu thật chưa kiểm chứng (máy chưa có Codex; Codex đang hoãn).
