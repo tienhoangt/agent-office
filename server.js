@@ -1423,7 +1423,7 @@ setInterval(() => {
 // ---------- token cost (from ccusage) ----------
 // ccusage reads the same transcripts and prices them; one run takes ~20 s, so it runs in the
 // background every few minutes and only while someone watches. Session cost includes subagents.
-const { execFile } = require('child_process');
+const { createCcusage } = require('./lib/ccusage');
 const COST_REFRESH_MS = 5 * 60000;
 const costTimezone = () => process.env.CLAUDE_OFFICE_TZ || officeConfig().timezone || 'Asia/Bangkok';
 const BLOCK_REFRESH_MS = 60000;
@@ -1432,52 +1432,12 @@ const costs = { sessions: new Map(), today: null, updatedAt: null, attemptAt: nu
 // Background refreshes are not awaited: their failures are logged, never left unhandled.
 const inBackground = (what, promise) => promise.catch(e => console.error(`${what} failed:`, e && e.message));
 
-// ccusage before 20.1 reports each workflow run as its own session, so a coordinator's cost
-// misses its workflow subagents. The session report therefore needs 20.1+: the global install
-// when it is new enough (fast), else npx ccusage@latest (correct, over a minute per run).
-// daily and blocks are not affected, so they always use the global install when there is one.
-const MIN_CCUSAGE = [20, 1, 0];
-// An explicit CLI (CCUSAGE_CLI, else ccusageCli of the config) is used whatever its version.
-const explicitCcusage = () => process.env.CCUSAGE_CLI || officeConfig().ccusageCli || '';
-const globalCcusage = () => explicitCcusage()
-  || path.join(process.env.APPDATA || '', 'npm', 'node_modules', 'ccusage', 'src', 'cli.js');
-
-function globalCcusageVersion() {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(globalCcusage()), '..', 'package.json'), 'utf8'));
-    return String(pkg.version).split('.').map(Number);
-  } catch { return null; }
-}
-
-function globalIsNewEnough(v) {
-  for (let i = 0; i < 3; i++) if ((v[i] || 0) !== MIN_CCUSAGE[i]) return (v[i] || 0) > MIN_CCUSAGE[i];
-  return true;
-}
-
-function ccusageCommand(args, needsLatest) {
-  const v = globalCcusageVersion();
-  if (explicitCcusage() || (v && (!needsLatest || globalIsNewEnough(v)))) {
-    if (needsLatest) costs.warning = null; // updated since the warning was raised
-    return [process.execPath, [globalCcusage(), ...args], {}];
-  }
-  if (!costs.warning) {
-    costs.warning = v
-      ? msg('AgentOffice.Cost.CcusageOld', { version: v.join('.') })
-      : msg('AgentOffice.Cost.CcusageMissing');
-    console.error(costs.warning.text);
-  }
-  return ['npx', ['-y', 'ccusage@latest', ...args], { shell: process.platform === 'win32' }];
-}
-
-function runCcusage(args, needsLatest = false) {
-  const [cmd, argv, opts] = ccusageCommand([...args, '--json', '--offline', '-z', costTimezone()], needsLatest);
-  return new Promise((resolve, reject) => {
-    execFile(cmd, argv, { ...opts, timeout: 300000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
-      if (err) return reject(err);
-      try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
-    });
-  });
-}
+// The live lane of lib/ccusage.js (global install, else npx when a report needs a newer one).
+const ccusage = createCcusage({
+  explicitCli: () => process.env.CCUSAGE_CLI || officeConfig().ccusageCli || '',
+  timezone: costTimezone, state: costs,
+});
+const runCcusage = (args, needsLatest = false) => ccusage.run(args, needsLatest);
 
 const dateStamp = d => new Intl.DateTimeFormat('en-CA', { timeZone: costTimezone() }).format(d).replace(/-/g, '');
 
@@ -1834,7 +1794,7 @@ function sendJson(res, code, obj) {
 }
 
 // Pages that get the page token, compared on the resolved, lower-cased path.
-const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html', 'settings.html', 'machines.html']);
+const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html', 'settings.html', 'machines.html', 'usage.html']);
 
 function serveStatic(res, pathname) {
   let urlPath;
@@ -2785,7 +2745,10 @@ if (history.enabled) {
 //   snapshot() -> fields merged into the live snapshot
 //   onSessionStart(coordinator)                               a new Claude session appeared
 const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance'), setupRoutes,
-  machines.createMachinesModule(machineStore)];
+  machines.createMachinesModule(machineStore),
+  // the 30-day cost report: its own ccusage lane, started only while the live lane is idle
+  require('./lib/usage-analytics').createUsageModule({ ccusage, liveBusy: () => costs.running || costs.blockRunning,
+    sessionEntries: () => sessionIndex.list(), viewers: () => clients.size })];
 const moduleActions = new Map();
 const moduleLimits = new Map();
 const moduleGets = new Map();
