@@ -35,7 +35,7 @@ a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible
   position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 420px; padding: 10px 14px; border-radius: 10px;
   background: var(--highest); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); font-size: 13px;
 }
-.tb-toast.error { border-color: color-mix(in srgb, var(--t-red) 60%, transparent); color: #FCA5A5; }
+.tb-toast.error { border-color: color-mix(in srgb, var(--t-red) 60%, transparent); color: var(--err-text); }
 
 /* intake banner */
 .tb-intake { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
@@ -96,7 +96,7 @@ a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible
 .tb-src.gchat { color: var(--t-violet); }
 .tb-src.manual { color: var(--muted); }
 .tb-prio { display: inline-flex; padding: 1px 8px; border-radius: 999px; background: var(--highest); font-size: 11px; font-weight: 600; line-height: 16px; }
-.tb-prio.high { color: #FFB4AB; }
+.tb-prio.high { color: var(--err-text); }
 .tb-prio.low { color: var(--t-gray); }
 .tb-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--t-gray); }
 .tb-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
@@ -170,9 +170,9 @@ a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible
 .tb-agent-preview .room-sq { flex: none; width: 12px; height: 12px; border-radius: 3px; }
 .tb-feedback {
   padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 16px;
-  background: color-mix(in srgb, var(--t-green) 14%, transparent); border: 1px solid color-mix(in srgb, var(--t-green) 45%, transparent); color: #A7F3D0;
+  background: color-mix(in srgb, var(--t-green) 14%, transparent); border: 1px solid color-mix(in srgb, var(--t-green) 45%, transparent); color: var(--ok-text);
 }
-.tb-feedback.error { background: color-mix(in srgb, var(--t-red) 14%, transparent); border-color: color-mix(in srgb, var(--t-red) 45%, transparent); color: #FCA5A5; }
+.tb-feedback.error { background: color-mix(in srgb, var(--t-red) 14%, transparent); border-color: color-mix(in srgb, var(--t-red) 45%, transparent); color: var(--err-text); }
 .tb-dispatch-actions { display: flex; flex-direction: column; gap: 8px; }
 .tb-meta { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 12px; line-height: 16px; }
 .tb-meta dt { color: var(--muted); }

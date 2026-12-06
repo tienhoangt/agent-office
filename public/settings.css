@@ -32,7 +32,7 @@
 .set-step .btn { align-self: flex-start; }
 .set-nav { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
 .set-note { min-height: 16px; font-size: 12px; color: var(--t-green); }
-.set-note.error, .set-step .error { color: #FCA5A5; }
+.set-note.error, .set-step .error { color: var(--err-text); }
 .set-step .ok { color: var(--t-green); }
 .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .set-row .btn { align-self: auto; }
@@ -43,7 +43,7 @@
 .set-badge { flex: none; min-width: 52px; text-align: center; padding: 1px 8px; border-radius: 999px; font: 600 10px/16px var(--mono); text-transform: uppercase; }
 .set-badge.pass { background: rgba(16, 185, 129, .15); color: var(--t-green); }
 .set-badge.warn { background: rgba(245, 158, 11, .15); color: var(--t-orange); }
-.set-badge.fail { background: rgba(239, 68, 68, .15); color: #FCA5A5; }
+.set-badge.fail { background: rgba(239, 68, 68, .15); color: var(--err-text); }
 .set-code { font: 600 14px/20px var(--mono); padding: 8px 12px; border-radius: 8px; background: var(--primary-box); color: var(--on-primary-box); }
 
 .set-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

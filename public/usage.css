@@ -9,14 +9,14 @@
 
 .us-main { flex: 1; width: 100%; max-width: 1152px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 .us-status { min-height: 16px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
-.us-status .error { color: #FCA5A5; }
+.us-status .error { color: var(--err-text); }
 
 .us-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .us-card { padding: 14px 16px; gap: 4px; }
 .us-card-label { color: var(--muted); font-size: 12px; font-weight: 600; }
 .us-card-value { font: 700 24px/30px var(--display); font-variant-numeric: tabular-nums; }
 .us-card-delta { color: var(--muted); }
-.us-card-delta.up { color: #FCA5A5; }   /* spending more than the period before */
+.us-card-delta.up { color: var(--err-text); }   /* spending more than the period before */
 .us-card-delta.down { color: var(--t-green); }
 
 .us-panel { padding: 16px 20px; gap: 10px; }

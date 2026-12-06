@@ -22,6 +22,10 @@
   --t-gray: #94A3B8;
   --t-red: #EF4444;
   --t-violet: #C3C0FF;
+  --err-text: #FFB4AB;  /* error text on a dark surface */
+  --ok-text: #A7F3D0;
+  --hover: #3C3835;
+  --term-bg: #0B0A08;  /* Log tab terminal view */
   --font: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
   --display: "Red Hat Display", "Segoe UI", system-ui, sans-serif;
   --mono: "Spline Sans Mono", Consolas, "Cascadia Mono", monospace;
@@ -32,7 +36,11 @@
   --text: #241F1B; --muted: #574F48; --outline: #7A7168; --line: #CDC3B9;
   --primary: #4F46E5; --primary-box: #4F46E5; --on-primary-box: #FFFFFF; --t-violet: #6D5DD3;
   --wood: #B59A7E; --floor: #CDB79E; --wall: #8C7B6B;
+  /* status colours dark enough to read on the light surfaces */
+  --t-blue: #0369A1; --t-orange: #B45309; --t-green: #047857; --t-gray: #64748B; --t-red: #B91C1C;
+  --err-text: #B42318; --ok-text: #047857; --hover: #D9D1C9; --term-bg: #FFFFFF;
 }
+:root.theme-light .btn:disabled, :root.theme-light .icon-btn.send:disabled { opacity: .6; }
 :root.theme-night {
   --bg: #0B0E14; --lowest: #07090D; --low: #10141B; --surface: #151A23; --high: #1E2430; --highest: #28303E;
   --text: #DCE3EE; --muted: #A8B3C5; --outline: #7B8698; --line: #2C3444;
@@ -72,7 +80,7 @@ button { font: inherit; color: inherit; }
   width: 32px; height: 32px; border: 0; border-radius: 8px; cursor: pointer;
   background: var(--high); color: var(--muted); font-size: 16px;
 }
-.icon-btn:hover { background: #3C3835; color: var(--text); }
+.icon-btn:hover { background: var(--hover); color: var(--text); }
 .brand { display: flex; align-items: center; gap: 8px; }
 .logo {
   width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center;
@@ -80,7 +88,7 @@ button { font: inherit; color: inherit; }
 }
 .title { font: 600 18px/22px var(--display); }
 .subtitle { font: 500 11px/14px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
-.subtitle.warn::after { content: ' ⚠'; color: #d9a400; } /* ccusage fallback: details in the tooltip */
+.subtitle.warn::after { content: ' ⚠'; color: var(--t-orange); } /* ccusage fallback: details in the tooltip */
 .chips {
   margin: 0 auto; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px;
   background: var(--lowest); border: 1px solid var(--line); border-radius: 8px;
@@ -94,7 +102,7 @@ button { font: inherit; color: inherit; }
 .chip .dot { width: 8px; height: 8px; }
 .conn { font: 500 11px/14px var(--mono); padding: 3px 8px; border-radius: 999px; }
 .conn.on { background: rgba(16, 185, 129, .15); color: var(--t-green); }
-.conn.off { background: rgba(239, 68, 68, .15); color: #FFB4AB; }
+.conn.off { background: rgba(239, 68, 68, .15); color: var(--err-text); }
 
 .btn {
   flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -386,7 +394,7 @@ select {
 @media (max-width: 1250px) { .usage-bar, .usage-label { display: none; } }
 
 /* Session actions */
-.btn.danger { border-color: color-mix(in srgb, var(--t-red) 55%, transparent); color: #FCA5A5; }
+.btn.danger { border-color: color-mix(in srgb, var(--t-red) 55%, transparent); color: var(--err-text); }
 .btn.danger:not(:disabled):hover { background: color-mix(in srgb, var(--t-red) 18%, transparent); }
 .actions .btn { flex: 1; white-space: nowrap; }
 
@@ -503,7 +511,7 @@ a.view:hover { color: var(--text); background: var(--high); }
   background: rgba(16, 185, 129, .15); color: var(--t-green);
 }
 .live-badge.off { background: var(--high); color: var(--outline); }
-.log.terminal { background: #0B0A08; max-height: 52vh; }
+.log.terminal { background: var(--term-bg); max-height: 52vh; }
 .log .mark { font-weight: 500; color: var(--outline); }
 .log li.shell { color: var(--t-orange); }
 .log li.shell .mark { color: var(--t-orange); }
