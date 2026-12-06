@@ -35,7 +35,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 
 ## Requirements
 
-- Node.js 18 or newer.
+- Node.js 22 or newer.
 - Windows 10/11, macOS or Linux. See [OS support](#os-support) for what has been checked where.
 - Claude Code. Chat through the session messaging channel on Windows needs v2.1.234 or newer.
 - Optional: a global `ccusage` install for cost. Without it the office falls back to `npx`, which is slower and shows a warning. Optionally `gemini` and `agy`.
