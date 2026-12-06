@@ -19,7 +19,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 - **Gemini CLI and agy:**
   - When Claude calls `gemini` or `agy` from Bash or PowerShell, the call shows up as a robot.
   - An agy session you open in its own terminal shows up too, read-only.
-- **Task board** (`/tasks.html`): give tasks to agents and follow their status.
+- **Task board** (`/tasks.html`): give tasks to agents and follow their status. A task can also be linked to a session that already exists (running or left in the last 30 days) to follow it only: the office never opens, prompts, renames or moves that session, and a source re-sync updates the task's title and description but never its prompt.
 - **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab. The office keeps its own credentials and signs in to Google itself; no Claude skill is needed. See [docs/sources-setup.md](docs/sources-setup.md).
 - **Characters** (`/appearance.html`): choose the character set in use (a set is a whole cast; the shipped characters are the set "default"), then, within it, the character of each subagent type and each provider, and which characters unassigned agents are drawn from. The 🎭 button in an agent's detail panel changes the character of that session, that subagent type, or every Gemini/agy/Codex call. Agents already on the map change at once, in every open tab, and the choice is kept in `data/appearance.json`.
 - **Settings** (`/settings.html`): the first-run setup wizard, the label language, browser notifications, and a link to the appearance page.
