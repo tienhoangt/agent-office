@@ -14,7 +14,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
   - When Claude calls `gemini` or `agy` from Bash or PowerShell, the call shows up as a robot.
   - An agy session you open in its own terminal shows up too, read-only.
 - **Task board** (`/tasks.html`): give tasks to agents and follow their status.
-- **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab.
+- **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab. The office keeps its own credentials and signs in to Google itself; no Claude skill is needed. See [docs/sources-setup.md](docs/sources-setup.md).
 - **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen with the button in the top bar. See [docs/labels-i18n.md](docs/labels-i18n.md).
 
 ## Requirements
@@ -67,6 +67,9 @@ Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). 
 | `CLAUDE_OFFICE_STALE_MS` | A Claude session with no known process id leaves after this much silence (default 30 min) |
 | `CLAUDE_OFFICE_LIVENESS_MS` | How often the `claude` processes are checked (default 5000 ms) |
 | `OFFICE_TEST_PORT` | Port for the server tests (default 4394) |
+| `JIRA_BASE_URL` + `JIRA_TOKEN` | Jira credentials; used instead of the stored ones when both are set |
+| `GITLAB_BASE_URL` + `GITLAB_TOKEN` | GitLab credentials, same rule; `GITLAB_DEFAULT_GROUP` optional |
+| `GCHAT_CLIENT_ID` + `GCHAT_CLIENT_SECRET` | Google OAuth client for Google Chat, same rule |
 
 ## Layout
 
@@ -77,7 +80,7 @@ lib/                 Testable parts: transcript scanning, gemini/agy parser, agy
                      session inbox, hook signing, terminal launch, liveness, sources, tasks
 public/              Map, task board and sources pages; i18n.js and locales/
 test/                node:test tests (some run a real server on the test port)
-docs/                Hook setup and label localization
+docs/                Hook setup, source setup and label localization
 plans/               Development plans and reports (written in Vietnamese)
 ```
 
@@ -86,6 +89,7 @@ plans/               Development plans and reports (written in Vietnamese)
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git.
+- Source credentials live outside `data/` and the repo, in `%LOCALAPPDATA%\claude-office\connectors.json` (`~/.config/claude-office/` elsewhere), restricted to the current user with `icacls`. The page can write them but never reads them back, and they are only sent to `https://` base URLs entered together with their token.
 - The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.
 
 ## Plans
