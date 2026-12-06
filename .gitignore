@@ -9,3 +9,6 @@ Microsoft/
 
 # Reference file kept next to the repo by its owner, not project code
 p.rs
+
+# Agent worktrees (parallel phase work)
+.claude/worktrees/
