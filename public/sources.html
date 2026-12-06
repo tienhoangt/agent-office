@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Sources.DocTitle">Kết nối nguồn · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/sources.css">
+</head>
+<body>
+<div class="src-app">
+  <header class="topbar src-top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" data-i18n="AgentOffice.Sources.Subtitle">Cấu hình kết nối · Phòng thông tin</div>
+      </div>
+    </div>
+    <nav class="chips src-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <a class="chip" href="/"><span aria-hidden="true">▦</span><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+      <a class="chip" href="/tasks.html"><span aria-hidden="true">☑</span><span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <span class="chip active" aria-current="page"><span aria-hidden="true">⌘</span><span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></span>
+    </nav>
+    <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
+    <span class="src-pill" id="active-pill"><i class="dot gray"></i><span id="active-text">—</span></span>
+  </header>
+
+  <main class="src-main">
+    <aside class="src-left">
+      <div class="card src-dir">
+        <div class="section-head"><span data-i18n="AgentOffice.Sources.Channels">Kênh tiếp nhận</span><span id="sched-label">Scheduler —</span></div>
+        <div class="src-dir-list" id="dir-list" role="list"></div>
+      </div>
+      <div class="card src-intake">
+        <div class="src-intake-head">
+          <img src="/assets/characters/robot/cheer0.png" alt="intake-scheduler">
+          <div class="src-intake-text">
+            <div class="src-intake-name">intake-scheduler</div>
+            <div class="muted small" id="intake-desc" data-i18n="AgentOffice.Sources.Jira.Intake">Đẩy task mới từ các nguồn về Bảng công việc hoặc giao thẳng P1–P6.</div>
+          </div>
+        </div>
+        <div class="row">
+          <span class="mono muted" id="intake-state">—</span>
+          <button class="btn src-sync" id="sync-btn" type="button" title="Quét ngay mọi kênh đang bật" data-i18n-title="AgentOffice.Sources.SyncTitle" data-i18n="AgentOffice.Sources.SyncNow">↻ Quét ngay</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="card src-form" id="form-card" aria-live="polite">
+      <div class="empty" data-i18n="AgentOffice.Sources.Loading">Đang tải cấu hình…</div>
+    </section>
+  </main>
+</div>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/sources.js"></script>
+</body>
+</html>

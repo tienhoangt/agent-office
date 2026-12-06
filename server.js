@@ -1,0 +1,2308 @@
+// Claude Office — tiny local server (no dependencies).
+// POST /event  : receives Claude Code hook payloads (JSON) and updates office state.
+// POST /event/socket, /event/ack : the session inbox address and acks from the hook (signed, lib/hook-auth.js).
+// GET  /events : Server-Sent Events stream pushing the full state to browsers.
+// GET  /state  : current state snapshot (JSON).
+// GET  /debug  : short summaries of the last raw hook payloads.
+// Everything else is served from ./public.
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const net = require('net');
+
+// Last resort: a bug in one handler or timer must not take the whole office down.
+process.on('uncaughtException', e => console.error('uncaught exception (kept running):', e && e.stack || e));
+process.on('unhandledRejection', e => console.error('unhandled rejection (kept running):', e && e.stack || e));
+
+const PORT = Number(process.env.PORT) || 4317;
+const HOST = '127.0.0.1';
+const PUBLIC_DIR = path.join(__dirname, 'public');
+// Saved state (names.json, tasks.json, sources.json). CLAUDE_OFFICE_DATA_DIR moves it, so a test
+// instance does not overwrite what the live office (port 4317) uses.
+const DATA_DIR = path.resolve(process.env.CLAUDE_OFFICE_DATA_DIR || path.join(__dirname, 'data'));
+if (PORT !== 4317 && !process.env.CLAUDE_OFFICE_DATA_DIR) {
+  console.error(`warning: port ${PORT} uses the live data folder ${DATA_DIR}; set CLAUDE_OFFICE_DATA_DIR for a test instance`);
+}
+const MAX_BODY = 1024 * 1024;
+const DONE_TO_IDLE_MS = 15000;          // coordinator: done -> idle
+const SUBAGENT_LEAVE_MS = 20000;        // finished subagents leave the office
+// Sessions whose claude process is unknown leave after this much silence. A session with a known
+// pid stays while the process lives and leaves within LIVENESS_TICK_MS once it is gone. Both can be
+// shortened by env for tests only.
+const STALE_SESSION_MS = Number(process.env.CLAUDE_OFFICE_STALE_MS) > 0 ? Number(process.env.CLAUDE_OFFICE_STALE_MS) : 30 * 60000;
+const LIVENESS_TICK_MS = Number(process.env.CLAUDE_OFFICE_LIVENESS_MS) > 0 ? Number(process.env.CLAUDE_OFFICE_LIVENESS_MS) : 5000;
+const TRANSCRIPT_RECHECK_MS = 5000;
+const MAX_LOG = 300;
+const CONTEXT_WINDOW = 200000;
+
+// Room capacities (the page draws the same numbers of seats).
+// Each department has one coordinator desk plus DEPT_SEATS subagent desks.
+const HALL_SEATS = 50;
+const DEPARTMENTS = 6;
+const DEPT_SEATS = 6;
+const DEPT_HUES = [210, 140, 275, 175, 345, 30];
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+// ---------- transcript info: session title, model, token usage ----------
+// Read off the hook path (lib/transcript-scan.js): events only enqueue a transcript, a background
+// tick reads at most SCAN_BUDGET_BYTES in total, and agents show what has been read so far.
+const { createScanQueue, messageText, short, OUTPUT_WINDOW_MS } = require('./lib/transcript-scan');
+const { ASYNC_EVENTS } = require('./lib/hook-manifest');
+const hookAuth = require('./lib/hook-auth');
+const { createInbox, wrapMessage: inboxWrap, idsIn: inboxIdsIn, hhmm: hhmmText } = require('./lib/session-inbox');
+const claudeLaunch = require('./lib/claude-launch');
+const { msg, isMsg, roomArg, labelError, errorMsg, keyed } = require('./lib/labels');
+const { sessionsToRemove } = require('./lib/session-liveness');
+const SERVER_STARTED_AT = Date.now();
+const transcripts = new Map(); // file -> info (see newInfo in lib/transcript-scan.js)
+const SCAN_BUDGET_BYTES = 4 * 1024 * 1024;     // all transcripts together, per tick
+const SCAN_TAIL_BYTES = 8 * 1024 * 1024;       // a large main transcript is first read from here
+const SCAN_TICK_MS = 1000;
+const scanQueue = createScanQueue(transcripts, { budget: SCAN_BUDGET_BYTES, tailBytes: SCAN_TAIL_BYTES });
+
+// ---------- numbers for GET /debug/perf ----------
+const { monitorEventLoopDelay } = require('perf_hooks');
+// Last `max` samples of a duration in ms.
+function samples(max = 2000) {
+  const v = [];
+  return {
+    add(x) { if (Number.isFinite(x)) { v.push(x); if (v.length > max) v.shift(); } },
+    reset() { v.length = 0; },
+    summary() {
+      if (!v.length) return { count: 0 };
+      const s = [...v].sort((a, b) => a - b);
+      const at = q => +s[Math.min(s.length - 1, Math.floor(q * s.length))].toFixed(2);
+      return { count: s.length, p50: at(0.5), p95: at(0.95), max: +s[s.length - 1].toFixed(2) };
+    },
+  };
+}
+const perf = {
+  since: Date.now(),
+  loop: monitorEventLoopDelay({ resolution: 10 }),
+  handleMs: samples(),        // handleEvent
+  hookRoundTripMs: samples(), // hook process start (X-Office-Hook-T0) -> answer sent
+  scanMs: samples(),          // one background scan tick
+  broadcasts: [],             // send times, last minute
+  snapshotBytes: 0,
+};
+perf.loop.enable();
+
+function perfReport() {
+  const ms = ns => +(ns / 1e6).toFixed(2);
+  const minuteAgo = Date.now() - 60000;
+  while (perf.broadcasts.length && perf.broadcasts[0] < minuteAgo) perf.broadcasts.shift();
+  return {
+    since: perf.since,
+    eventLoopMs: { p50: ms(perf.loop.percentile(50)), p99: ms(perf.loop.percentile(99)), max: ms(perf.loop.max) },
+    handleEventMs: perf.handleMs.summary(),
+    hookRoundTripMs: perf.hookRoundTripMs.summary(),
+    scanTickMs: perf.scanMs.summary(),
+    scan: scanQueue.stats(),
+    broadcastsLastMinute: perf.broadcasts.length,
+    snapshotBytes: perf.snapshotBytes,
+    viewers: clients.size,
+    ccusage: costs.warning ? costs.warning.text : null,
+  };
+}
+
+function resetPerf() {
+  perf.since = Date.now();
+  perf.loop.reset();
+  for (const k of ['handleMs', 'hookRoundTripMs', 'scanMs']) perf[k].reset();
+}
+const CHAT_TURNS = 30;              // turns returned by /session/messages
+const CHAT_TEXT_CHARS = 2000;       // per turn
+const CHAT_SCAN_MAX_BYTES = 32 * 1024 * 1024; // read at most this much of a transcript tail
+// Transcripts the hook may point at. CLAUDE_OFFICE_PROJECTS_DIR replaces it (tests only).
+const PROJECTS_DIR = path.resolve(process.env.CLAUDE_OFFICE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects'));
+
+function tokensPerMinute() {
+  const cutoff = Date.now() - OUTPUT_WINDOW_MS;
+  let sum = 0;
+  for (const info of transcripts.values()) for (const o of info.outputs.values()) if (o.t >= cutoff) sum += o.out;
+  return sum;
+}
+
+// Copy model and context size (and a coordinator's latest reply) from a transcript scan onto an agent.
+function applyTranscript(agent, info) {
+  if (!info) return;
+  if (info.model) agent.model = prettyModel(info.model);
+  if (info.context !== null) agent.context = info.context;
+  if (agent.kind === 'claude' && info.reply) agent.reply = info.reply;
+}
+
+// Last user/assistant text turns of a transcript, read backwards from its end so a large
+// transcript costs only the tail that holds those turns. Lines are split on the "\n" byte,
+// which never occurs inside a multi-byte UTF-8 character.
+function readChatTurns(file, limit = CHAT_TURNS) {
+  const out = [];
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    let pos = size;
+    let carry = Buffer.alloc(0);
+    while (pos > 0 && out.length < limit && size - pos < CHAT_SCAN_MAX_BYTES) {
+      const len = Math.min(1024 * 1024, pos);
+      pos -= len;
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, pos);
+      const data = Buffer.concat([buf, carry]);
+      let start = 0;
+      if (pos > 0) {
+        const nl = data.indexOf(10);
+        if (nl < 0) { carry = data; continue; }
+        carry = data.subarray(0, nl); // may be the tail of a line that starts in an earlier chunk
+        start = nl + 1;
+      } else carry = Buffer.alloc(0);
+      const lines = data.subarray(start).toString('utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
+        const turn = chatTurn(lines[i]);
+        if (!turn) continue;
+        const later = out[out.length - 1];
+        // One assistant message can be written as several lines (one per content block).
+        if (later && turn.id && later.id === turn.id) later.text = `${turn.text}\n\n${later.text}`.slice(0, CHAT_TEXT_CHARS);
+        else out.push(turn);
+      }
+    }
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return out.reverse().map(({ role, text, t }) => ({ role, text, t }));
+}
+
+// Lines Claude Code writes for the user that are not something the user typed.
+const NOT_TYPED = /^\s*(<command-|<local-command-|<system-reminder>|<bash-|<task-notification>|Caveat:|\[Request interrupted)/;
+
+function chatTurn(line) {
+  if (!line || !(line.includes('"type":"user"') || line.includes('"type":"assistant"'))) return null;
+  let obj;
+  try { obj = JSON.parse(line); } catch { return null; }
+  if ((obj.type !== 'user' && obj.type !== 'assistant') || obj.isSidechain || obj.isMeta || obj.isCompactSummary) return null;
+  const m = obj.message || {};
+  if (obj.type === 'assistant' && m.model === '<synthetic>') return null;
+  if (obj.type === 'user' && Array.isArray(m.content) && m.content.some(b => b && b.type === 'tool_result')) return null;
+  const text = messageText(m.content).trim();
+  if (!text || (obj.type === 'user' && NOT_TYPED.test(text))) return null;
+  return { role: obj.type, text: text.slice(0, CHAT_TEXT_CHARS), t: Date.parse(obj.timestamp) || null, id: obj.type === 'assistant' ? m.id : null };
+}
+
+// ---------- session names chosen on the page (data/names.json, keyed by session id) ----------
+const NAMES_FILE = path.join(DATA_DIR, 'names.json');
+const SESSION_NAME_MAX = 60;
+const names = new Map();
+try {
+  const saved = JSON.parse(fs.readFileSync(NAMES_FILE, 'utf8'));
+  for (const [id, name] of Object.entries(saved || {})) if (typeof name === 'string' && name) names.set(id, name);
+} catch (e) {
+  if (e.code !== 'ENOENT') console.error('names.json unreadable, starting without custom names:', e.message);
+}
+
+// Custom name, else the transcript title, else the folder name.
+function sessionName(c, info, fallback) {
+  return names.get(c.sessionId) || (info && info.title) || (c.cwd ? path.basename(c.cwd) : null) || fallback;
+}
+
+// Sets (or, with an empty name, clears) the display name of a session. Works for sessions that are
+// not in the office yet too: the name is applied when the session first shows up.
+function renameSession(sessionId, name) {
+  if (typeof sessionId !== 'string' || !/^[\w.-]{1,128}$/.test(sessionId)) throw labelError('AgentOffice.Error.BadSessionId');
+  const clean = String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SESSION_NAME_MAX);
+  if (clean) names.set(sessionId, clean); else names.delete(sessionId);
+  try {
+    fs.mkdirSync(path.dirname(NAMES_FILE), { recursive: true });
+    const tmp = `${NAMES_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(names), null, 2));
+    fs.renameSync(tmp, NAMES_FILE);
+  } catch (e) {
+    console.error('names.json write failed:', e.message);
+    throw labelError('AgentOffice.Error.RenameSaveFailed');
+  }
+  const c = agents.get(claudeId(sessionId)) || coordinators().find(x => x.sessionId === sessionId);
+  if (c) c.name = sessionName(c, c.transcript ? transcripts.get(c.transcript) : null, c.name || 'Claude');
+  const r = recentSessions.find(x => x.sessionId === sessionId);
+  if (r) r.name = clean || r.defaultName || r.name;
+  return { sessionId, name: c ? c.name : clean || null };
+}
+
+// <session>.jsonl -> <session>/subagents/agent-<id>.jsonl or <session>/subagents/workflows/<run>/agent-<id>.jsonl
+function subagentTranscript(mainTranscript, agentId) {
+  if (!mainTranscript || !agentId) return null;
+  const dir = path.join(mainTranscript.replace(/\.jsonl$/, ''), 'subagents');
+  const name = `agent-${agentId}.jsonl`;
+  const direct = path.join(dir, name);
+  if (fs.existsSync(direct)) return direct;
+  try {
+    for (const run of fs.readdirSync(path.join(dir, 'workflows'))) {
+      const f = path.join(dir, 'workflows', run, name);
+      if (fs.existsSync(f)) return f;
+    }
+  } catch { /* no workflows folder */ }
+  return null;
+}
+
+// claude-opus-5-5 -> Opus 5.5
+function prettyModel(id) {
+  if (typeof id !== 'string' || !id) return null;
+  if (/^[a-z]+$/i.test(id)) return id[0].toUpperCase() + id.slice(1); // alias such as "sonnet"
+  const m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i);
+  if (!m) return id;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+}
+
+// ---------- state ----------
+/** @type {Map<string, any>} */
+const agents = new Map();
+const log = [];
+const clients = new Set();
+const timers = new Map();
+const rawEvents = [];
+let seq = 0;
+
+const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
+const MODE_BY_TOOL = {
+  Read: 'research', Grep: 'research', Glob: 'research', WebFetch: 'research', WebSearch: 'research',
+  Bash: 'shell', PowerShell: 'shell',
+  Edit: 'code', Write: 'code', MultiEdit: 'code', NotebookEdit: 'code',
+  Task: 'plan', Agent: 'plan',
+};
+
+function now() { return Date.now(); }
+function claudeId(sessionId) { return `claude:${sessionId || 'default'}`; }
+function list() { return [...agents.values()]; }
+function coordinators() { return list().filter(a => a.kind === 'claude'); }
+
+function hashHue(text) {
+  let h = 0;
+  for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+function freeSeat(room, max) {
+  const used = new Set(list().filter(a => a.room === room).map(a => a.seat));
+  for (let s = 0; s < max; s++) if (!used.has(s)) return s;
+  return null;
+}
+
+function hallSeat() {
+  const s = freeSeat('hall', HALL_SEATS);
+  return s === null ? list().filter(a => a.room === 'hall').length % HALL_SEATS : s;
+}
+
+function freeDept() {
+  const used = new Set(coordinators().map(a => a.dept).filter(d => d !== null));
+  for (let d = 0; d < DEPARTMENTS; d++) if (!used.has(d)) return d;
+  return null;
+}
+
+// A coordinator sits at the coordinator desk (seat -1) of its own department; without one it sits in the hall.
+function giveDept(c, d) {
+  c.dept = d;
+  c.hue = DEPT_HUES[d];
+  c.room = `dept${d}`;
+  c.seat = -1;
+}
+
+function seatCoordinator(c) {
+  const d = freeDept();
+  if (d !== null) return giveDept(c, d);
+  c.dept = null;
+  c.hue = hashHue(c.sessionId);
+  c.seat = hallSeat();
+  c.room = 'hall';
+}
+
+// A subagent works in its coordinator's department; without a department (or when it is full) it goes to the hall.
+function seatSubagent(a) {
+  const parent = agents.get(a.parent);
+  a.hue = parent ? parent.hue : hashHue(a.sessionId);
+  if (parent && parent.dept !== null) {
+    const room = `dept${parent.dept}`;
+    const s = freeSeat(room, DEPT_SEATS);
+    if (s !== null) { a.room = room; a.seat = s; return; }
+  }
+  a.seat = hallSeat();
+  a.room = 'hall';
+}
+
+// When a department frees up, give it to the oldest coordinator still sitting in the hall
+// (except coordinators moved to the hall by hand).
+function rebalanceDepartments() {
+  for (const c of coordinators().sort((x, y) => x.joinedAt - y.joinedAt)) {
+    if (c.dept !== null || c.pinHall) continue;
+    const d = freeDept();
+    if (d === null) return;
+    giveDept(c, d);
+  }
+}
+
+function sendToHall(c) {
+  c.dept = null;
+  c.hue = hashHue(c.sessionId);
+  c.room = null; // so hallSeat() does not count this coordinator's own current seat as taken
+  c.seat = hallSeat();
+  c.room = 'hall';
+}
+
+// Move a coordinator (and its subagents) to department k or to the hall, chosen by the user.
+// An occupied department is swapped: its coordinator takes the mover's old place.
+function moveCoordinator(c, target) {
+  const moved = new Set([c.id]);
+  if (target === 'hall') {
+    if (c.dept === null) return moved;
+    sendToHall(c);
+    c.pinHall = true;
+  } else {
+    const k = Number(String(target).replace(/^dept/, ''));
+    if (!Number.isInteger(k) || k < 0 || k >= DEPARTMENTS) throw new Error('unknown room');
+    if (c.dept === k) return moved;
+    const other = coordinators().find(o => o.dept === k);
+    const oldDept = c.dept;
+    giveDept(c, k);
+    c.pinHall = false;
+    if (other) {
+      moved.add(other.id);
+      if (oldDept !== null) giveDept(other, oldDept);
+      else sendToHall(other);
+    }
+  }
+  rebalanceDepartments();
+  // Re-seat the subagents of every coordinator whose room changed.
+  const subs = list().filter(a => a.kind === 'subagent' && moved.has(a.parent));
+  for (const s of subs) s.room = null;
+  for (const s of subs) seatSubagent(s);
+  for (const id of moved) {
+    const m = agents.get(id);
+    addLog(m, msg('AgentOffice.Log.MovedTo', { room: roomArg(m.dept) }), m.status);
+  }
+  return moved;
+}
+
+function ensureClaude(p) {
+  const sessionId = p.session_id || 'default';
+  const id = claudeId(sessionId);
+  let c = agents.get(id);
+  if (!c) {
+    c = {
+      id, kind: 'claude', provider: 'claude', type: 'coordinator', name: 'Claude', model: null,
+      sessionId, status: 'idle', activity: null, mode: null, tool: null, context: null,
+      dept: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
+    };
+    setActivity(c, msg('AgentOffice.Activity.WaitingForCommand'));
+    agents.set(id, c);
+    seatCoordinator(c);
+    c.isNew = true; // modules hear about it once the event is applied (see emitModules)
+  }
+  c.lastSeen = now();
+  if (p.transcript_path) c.transcript = p.transcript_path;
+  if (p.cwd) c.cwd = p.cwd;
+  // What the transcript scan has read so far; the background tick reads the rest.
+  const info = scanQueue.enqueue(c.transcript, { tail: true });
+  c.name = sessionName(c, info, c.name);
+  applyTranscript(c, info);
+  applyCost(c);
+  return c;
+}
+
+function createSubagent({ key, type, description, sessionId, agentId, toolUseId, background, model }) {
+  const old = agents.get(key);
+  if (old) removeAgent(old); // a repeated key must not leave the old leave-timer or watch behind
+  const a = {
+    id: key, kind: 'subagent', type: type || 'subagent', name: displayName(type, agentId),
+    model: model || null, description: description || '',
+    sessionId, agentId: agentId || null, toolUseId: toolUseId || null, background: !!background,
+    parent: claudeId(sessionId), status: 'working', activity: null, mode: 'plan',
+    tool: null, context: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
+  };
+  setActivity(a, description || msg('AgentOffice.Activity.TakingTask'));
+  agents.set(key, a);
+  seatSubagent(a);
+  return a;
+}
+
+// Workflow (ultracode) agents all share one type, so add a short id suffix to tell them apart.
+function displayName(type, agentId) {
+  if (type === 'workflow-subagent' && agentId) return `workflow·${String(agentId).slice(-4)}`;
+  return type || 'subagent';
+}
+
+// Model and context size of a subagent come from its own transcript, once it exists.
+function refreshSubagent(sub) {
+  if (!sub.agentId) return;
+  const coordinator = agents.get(sub.parent);
+  if (!sub.transcript && coordinator) sub.transcript = subagentTranscript(coordinator.transcript, sub.agentId);
+  applyTranscript(sub, scanQueue.enqueue(sub.transcript));
+}
+
+function findSubagent(pred) {
+  for (const a of agents.values()) if (a.kind === 'subagent' && pred(a)) return a;
+  return null;
+}
+
+function removeAgent(a) {
+  clearTimeout(timers.get(a.id));
+  timers.delete(a.id);
+  externalWatches.delete(a.id);
+  agents.delete(a.id);
+}
+
+// What an agent is doing: plain text (user content, e.g. a subagent's description) or
+// msg(key, args). The page shows activityKey translated, else the text.
+function setActivity(agent, activity) {
+  const m = isMsg(activity) ? activity : null;
+  agent.activity = m ? m.text : activity;
+  agent.activityKey = m ? m.key : null;
+  agent.activityArgs = m && m.args ? m.args : null;
+}
+
+// error: the new state is a failure (the page shows it red). Any later status clears it.
+// activity: see setActivity.
+function setStatus(agent, status, activity, mode, error = false) {
+  agent.status = status;
+  agent.error = error;
+  if (activity !== undefined) setActivity(agent, activity);
+  if (mode !== undefined) agent.mode = mode;
+  if (status !== 'working') agent.tool = null;
+  agent.updatedAt = now();
+  clearTimeout(timers.get(agent.id));
+  timers.delete(agent.id);
+  if (status === 'done') {
+    const delay = agent.kind === 'claude' ? DONE_TO_IDLE_MS : SUBAGENT_LEAVE_MS;
+    timers.set(agent.id, setTimeout(() => {
+      timers.delete(agent.id);
+      if (agent.kind === 'claude') setStatus(agent, 'idle', msg('AgentOffice.Activity.WaitingForCommand'), null);
+      else agents.delete(agent.id);
+      broadcast();
+    }, delay));
+  }
+}
+
+// Only a short, non-sensitive hint of what a tool is doing is exposed to the page (as msg: the tool
+// name and the hint are arguments, never translated).
+function toolDetail(tool, input = {}) {
+  const file = input.file_path || input.notebook_path || input.path;
+  if (file) return msg('AgentOffice.Activity.ToolFile', { tool, file: path.basename(String(file)) });
+  if (input.command) return msg('AgentOffice.Activity.ToolCommand', { tool, detail: short(input.command, 40) });
+  if (input.pattern) return msg('AgentOffice.Activity.ToolQuery', { tool, detail: short(input.pattern, 30) });
+  if (input.description) return msg('AgentOffice.Activity.ToolCommand', { tool, detail: short(input.description, 40) });
+  if (input.query) return msg('AgentOffice.Activity.ToolQuery', { tool, detail: short(input.query, 30) });
+  if (input.url) return msg('AgentOffice.Activity.ToolUrl', { tool, url: short(input.url, 40) });
+  return msg('AgentOffice.Activity.Tool', { tool });
+}
+
+// ---------- Gemini CLI / Antigravity CLI calls shown as pseudo-subagents ----------
+// A shell command that runs `gemini ... -p` or `agy ... -p` gets its own character, keyed by the
+// tool call. A foreground call finishes with its PostToolUse (or the session's Stop, or after
+// EXTERNAL_MAX_MS); a background call is followed through the output file Claude Code writes until
+// the file reports "[exited with code N]".
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+// Parsing of gemini / agy calls inside shell commands: lib/external-cli.js.
+const { geminiCall, nearMissShape, GEMINI_COMMAND_MAX } = require('./lib/external-cli');
+const EXTERNAL_POLL_MS = 5000;
+const EXTERNAL_MAX_MS = 20 * 60000;
+const EXIT_LINE = /\[exited with code (-?\d+)\]/;
+
+// agy's default model (when a call has no -m): the "model" of its settings file, read at most once
+// a minute. Unknown stays null rather than a guessed name.
+const AGY_SETTINGS = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+let agyModelCache = { at: 0, model: null };
+function agyDefaultModel() {
+  if (now() - agyModelCache.at < 60000) return agyModelCache.model;
+  let model = null;
+  try {
+    const m = JSON.parse(fs.readFileSync(AGY_SETTINGS, 'utf8')).model;
+    if (typeof m === 'string' && m.trim()) model = m.trim().slice(0, 60);
+  } catch { /* no settings: unknown */ }
+  agyModelCache = { at: now(), model };
+  return model;
+}
+
+// gemini/agy commands the parser did not recognise, kept as shapes only (no values: see
+// commandShape), deduplicated, so new call forms can be learned. New shapes are appended to
+// data/near-miss.jsonl, which survives restarts; /debug lists them.
+const NEAR_MISS_FILE = path.join(DATA_DIR, 'near-miss.jsonl');
+const NEAR_MISS_MAX = 100;
+const nearMisses = new Map(); // shape -> { shape, count, first, last }
+try {
+  for (const line of fs.readFileSync(NEAR_MISS_FILE, 'utf8').split('\n')) {
+    try {
+      const e = JSON.parse(line);
+      if (typeof e.shape === 'string' && nearMisses.size < NEAR_MISS_MAX && !nearMisses.has(e.shape)) {
+        nearMisses.set(e.shape, { shape: e.shape, count: 0, first: e.t || null, last: e.t || null });
+      }
+    } catch { /* blank or partial line */ }
+  }
+} catch (e) { if (e.code !== 'ENOENT') console.error('near-miss.jsonl unreadable:', e.message); }
+
+function noteNearMiss(command) {
+  const shape = nearMissShape(command);
+  if (!shape) return;
+  const known = nearMisses.get(shape);
+  if (known) { known.count++; known.last = now(); return; }
+  if (nearMisses.size >= NEAR_MISS_MAX) return;
+  nearMisses.set(shape, { shape, count: 1, first: now(), last: now() });
+  fs.appendFile(NEAR_MISS_FILE, JSON.stringify({ t: now(), shape }) + '\n', e => {
+    if (e) console.error('near-miss.jsonl write failed:', e.message);
+  });
+}
+
+function startExternalCall(claude, p, call) {
+  const sub = createSubagent({
+    key: `ext:${p.tool_use_id || ++seq}`, type: call.kind, description: short(call.prompt || `${call.kind} -p`, 80),
+    sessionId: claude.sessionId, toolUseId: p.tool_use_id, background: (p.tool_input || {}).run_in_background === true,
+    model: call.model || (call.kind === 'agy' ? agyDefaultModel() : null),
+  });
+  sub.external = true; // not a Claude agent: never bound to SubagentStart/Stop, no transcript
+  sub.name = `${call.kind}-${crypto.randomBytes(2).toString('hex')}`;
+  sub.tool = call.kind;
+  sub.mode = 'shell';
+  addLog(sub, msg('AgentOffice.Log.CallingCli', { cli: call.kind, prompt: short(call.prompt || '', 50) }), 'working', p.tool_name);
+}
+
+let responseShapeLogged = false;
+// Shape only (keys, types, lengths) so the format can be learned without printing any content.
+function logResponseShape(resp) {
+  if (responseShapeLogged) return;
+  responseShapeLogged = true;
+  const shape = v => (typeof v === 'string' ? `string(${v.length})` : Array.isArray(v) ? `array(${v.length})` : v === null ? 'null' : typeof v);
+  const desc = resp && typeof resp === 'object' && !Array.isArray(resp)
+    ? Object.fromEntries(Object.entries(resp).map(([k, v]) => [k, shape(v)])) : shape(resp);
+  console.log('background shell tool_response shape:', JSON.stringify(desc));
+}
+
+// Output file of a background shell call, from "... Output is being written to: <path>".
+function backgroundOutputFile(resp) {
+  const texts = typeof resp === 'string' ? [resp]
+    : resp && typeof resp === 'object' ? [resp.stdout, resp.output, resp.result, resp.message, JSON.stringify(resp)] : [];
+  for (const t of texts) {
+    if (typeof t !== 'string') continue;
+    // In the JSON.stringify fallback the path ends at the closing quote of its JSON string, and
+    // line breaks are the two characters \r / \n.
+    const m = t.match(/Output is being written to:\s*("?)([^"\r\n]+?)\1\s*(?=\\r|\\n|[\r\n"]|$)/);
+    if (!m) continue;
+    const raw = m[2].trim().replace(/\\\\/g, '\\').replace(/\.$/, '');
+    if (!path.isAbsolute(raw) || /^[\\/]{2}/.test(raw) || raw.includes('\0')) return null; // no UNC or device paths
+    const file = path.resolve(raw);
+    // Only files under the temp folder or ~/.claude.
+    const allowed = [os.tmpdir(), path.join(os.homedir(), '.claude')]
+      .some(root => file.toLowerCase().startsWith(path.resolve(root).toLowerCase() + path.sep));
+    return allowed ? file : null;
+  }
+  return null;
+}
+
+const externalWatches = new Map(); // agent id -> { file, size, since }
+let externalTimer = null;
+
+const EXTERNAL_WATCH_MAX = 50;
+
+function finishExternal(sub, exitCode, note, failedFlag) {
+  externalWatches.delete(sub.id);
+  if (!agents.has(sub.id) || sub.status === 'done') return;
+  const failed = failedFlag || (exitCode !== null && exitCode !== 0);
+  const text = note || (failed ? msg('AgentOffice.Activity.ExitError', { code: exitCode }) : msg('AgentOffice.Activity.Completed'));
+  setStatus(sub, 'done', text, null, failed);
+  addLog(sub, text, 'done');
+}
+
+function watchExternal(sub, file) {
+  if (externalWatches.size >= EXTERNAL_WATCH_MAX) return false;
+  externalWatches.set(sub.id, { file, size: -1, since: now() });
+  if (!externalTimer) {
+    externalTimer = setInterval(() => {
+      try { pollExternalWatches(); } catch (e) { console.error('external watch poll failed:', e.message); }
+    }, EXTERNAL_POLL_MS);
+    externalTimer.unref();
+  }
+  return true;
+}
+
+function pollExternalWatches() {
+  let changed = false;
+  for (const [id, w] of externalWatches) {
+    const sub = agents.get(id);
+    if (!sub) { externalWatches.delete(id); continue; }
+    if (now() - w.since > EXTERNAL_MAX_MS) { finishExternal(sub, null, msg('AgentOffice.Activity.WatchTimeout')); changed = true; continue; }
+    let fd;
+    try {
+      const size = fs.statSync(w.file).size;
+      if (size === w.size) continue;
+      w.size = size;
+      const len = Math.min(size, 4096); // the exit line is the last thing written
+      const buf = Buffer.alloc(len);
+      fd = fs.openSync(w.file, 'r');
+      fs.readSync(fd, buf, 0, len, size - len);
+      const m = buf.toString('utf8').match(EXIT_LINE);
+      if (m) { finishExternal(sub, Number(m[1]), null); changed = true; }
+    } catch { /* not written yet: keep polling until the time limit */ }
+    finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ } }
+  }
+  if (!externalWatches.size) { clearInterval(externalTimer); externalTimer = null; }
+  if (changed) broadcast();
+}
+
+// Same tool call: a missing tool_use_id is stored as null, so compare null and undefined as equal.
+const sameToolUse = (a, p) => (a.toolUseId ?? null) === (p.tool_use_id ?? null);
+
+// PostToolUse of a shell call: finish (or start following) the pseudo-subagent it created.
+function endExternalCall(p, failed) {
+  const sessionId = p.session_id || 'default';
+  const sub = findSubagent(a => a.external && a.sessionId === sessionId && a.status !== 'done' && sameToolUse(a, p));
+  if (!sub || externalWatches.has(sub.id)) return;
+  if (sub.background && !failed) {
+    const file = backgroundOutputFile(p.tool_response);
+    if (file && watchExternal(sub, file)) { setStatus(sub, 'working', msg('AgentOffice.Activity.RunningInBackground', { description: sub.description })); return; }
+    if (!file) logResponseShape(p.tool_response);
+    return finishExternal(sub, null, msg('AgentOffice.Activity.BackgroundUntracked'));
+  }
+  finishExternal(sub, failed ? 1 : 0, failed ? msg('AgentOffice.Activity.Failed') : null);
+}
+
+// The coordinator's turn ended: foreground work it started cannot still be running (an interrupt
+// sends no PostToolUse). Background subagents and background shell calls keep going.
+function finishForegroundWork(sessionId) {
+  for (const a of list()) {
+    if (a.kind !== 'subagent' || a.sessionId !== sessionId || a.status !== 'working' || a.background) continue;
+    const ended = msg('AgentOffice.Activity.EndedWithTurn');
+    if (a.external) finishExternal(a, null, ended);
+    else if (a.toolUseId) { setStatus(a, 'done', ended, null); addLog(a, ended, 'done'); }
+  }
+}
+
+// text: plain text or msg(key, args); a log entry carries key/args for the page and the
+// Vietnamese text for everything else.
+function addLog(agent, text, status, tool) {
+  const m = isMsg(text) ? text : null;
+  log.unshift({ id: ++seq, t: now(), who: agent.name, agentId: agent.id, text: m ? m.text : text,
+    key: m ? m.key : undefined, args: m && m.args ? m.args : undefined, status, tool: tool || undefined });
+  if (log.length > MAX_LOG) log.length = MAX_LOG;
+}
+
+// ---------- hook payload -> state ----------
+// ts: when the hook of this event started (see hookStartTime), or null.
+// Synchronous hooks are always applied: parallel tool calls legitimately fire their hooks at the
+// same time, in any order. Only an async event (lib/hook-manifest.js) can be late in a way that
+// matters: one older than the newest event of its session, or than the session's end, is dropped
+// (a late SessionStart must not reset a working session, nor bring back one that already ended).
+const ENDED_SESSION_KEEP_MS = 10 * 60000;
+const endedSessions = new Map(); // sessionId -> hook start time of its SessionEnd (pruned by housekeeping)
+// nonce: of the signed hook request; messages handed to the hook in the answer are issued with it.
+function handleEvent(p, ts = null, nonce = null) {
+  const ev = p.hook_event_name || p.event || 'Unknown';
+  rawEvents.unshift({ t: now(), ev, tool: p.tool_name, agent_id: p.agent_id, agent_type: p.agent_type,
+    session: p.session_id, tool_use_id: p.tool_use_id, keys: p.keys });
+  if (rawEvents.length > 200) rawEvents.length = 200;
+
+  const sessionId = p.session_id || 'default';
+  if (ts && ASYNC_EVENTS.has(ev)) {
+    const known = agents.get(claudeId(sessionId));
+    const newest = Math.max((known && known.lastEventTs) || 0, endedSessions.get(sessionId) || 0);
+    if (ts < newest) {
+      rawEvents[0].stale = true;
+      return { claude: known || { id: claudeId(sessionId) }, hookOutput: null };
+    }
+  }
+  const claude = ensureClaude(p);
+  if (ts) claude.lastEventTs = Math.max(claude.lastEventTs || 0, ts);
+  if (ts && ev === 'SessionEnd') endedSessions.set(sessionId, ts);
+  let insideSub = p.agent_id ? findSubagent(a => a.agentId === p.agent_id) : null;
+  // A subagent whose SubagentStart was missed (server restarted, hook added mid-run) still gets a character.
+  if (p.agent_id && !insideSub && ev !== 'SubagentStart' && ev !== 'SubagentStop') {
+    insideSub = createSubagent({ key: `sub:${p.agent_id}`, type: p.agent_type, sessionId, agentId: p.agent_id });
+  }
+  if (insideSub) refreshSubagent(insideSub);
+  const owner = insideSub || claude;
+  const tool = p.tool_name;
+  const input = p.tool_input || {};
+  let deliverOnStop = false;
+
+  switch (ev) {
+    case 'SessionStart':
+      setStatus(claude, 'idle', msg('AgentOffice.Activity.JustArrived'), null);
+      addLog(claude, msg('AgentOffice.Log.SessionStarted'), 'idle');
+      break;
+
+    case 'UserPromptSubmit':
+      setStatus(claude, 'working', msg('AgentOffice.Activity.ReadingRequest'), 'plan');
+      addLog(claude, msg('AgentOffice.Log.PromptReceived', { prompt: short(p.prompt, 50) }), 'working');
+      // A message sent through the session's inbox socket opened this turn: it arrived.
+      if (INBOX_ON && !p.agent_id) confirmSeen(claude, new Set(inboxIdsIn(p.prompt)));
+      break;
+
+    case 'PreToolUse': {
+      setStatus(owner, 'working', toolDetail(tool, input), MODE_BY_TOOL[tool] || null);
+      owner.tool = tool;
+      if (tool === 'Workflow' && !insideSub) noteWorkflowLaunch(claude, input);
+      if (SUBAGENT_TOOLS.has(tool) && !insideSub) {
+        const type = input.subagent_type || input.name || 'general-purpose';
+        const sub = createSubagent({
+          key: `sub:${p.tool_use_id || ++seq}`, type, description: short(input.description, 50),
+          sessionId, toolUseId: p.tool_use_id, background: input.run_in_background === true,
+          model: input.model ? prettyModel(input.model) || input.model : null,
+        });
+        addLog(claude, msg('AgentOffice.Log.Delegated', { name: sub.name, description: short(input.description, 40) }), 'working');
+      } else {
+        addLog(owner, toolDetail(tool, input), 'working', tool);
+        const call = SHELL_TOOLS.has(tool) ? geminiCall(input.command) : null;
+        if (call) startExternalCall(claude, p, call);
+        else if (SHELL_TOOLS.has(tool)) noteNearMiss(input.command);
+      }
+      break;
+    }
+
+    case 'PostToolUse':
+    case 'PostToolUseFailure': {
+      const failed = ev === 'PostToolUseFailure';
+      if (SUBAGENT_TOOLS.has(tool) && !insideSub) {
+        const sub = findSubagent(a => !a.external && a.sessionId === sessionId && a.status !== 'done' && sameToolUse(a, p));
+        // Background subagents return immediately; their SubagentStop marks them done.
+        if (sub && !sub.background) {
+          setStatus(sub, 'done', msg(failed ? 'AgentOffice.Activity.Failed' : 'AgentOffice.Activity.Completed'), undefined, failed);
+          addLog(sub, msg(failed ? 'AgentOffice.Log.EndedWithError' : 'AgentOffice.Log.HandedOver'), 'done');
+        }
+        setStatus(claude, 'working', msg('AgentOffice.Activity.ReviewingSubagent'), 'plan');
+        claude.tool = null;
+      } else {
+        setStatus(owner, 'working', failed ? msg('AgentOffice.Activity.ToolFailed', { tool }) : msg('AgentOffice.Activity.Thinking'), undefined, failed);
+        owner.tool = null;
+        if (SHELL_TOOLS.has(tool)) endExternalCall(p, failed);
+      }
+      break;
+    }
+
+    case 'SubagentStart': {
+      let sub = findSubagent(a => a.agentId === p.agent_id);
+      if (!sub) {
+        // Bind to the oldest pending subagent of the same type spawned by the Task/Agent tool.
+        // Fall back to any pending one only when the payload has no type (never steal for workflow agents).
+        const pending = list().filter(a => a.kind === 'subagent' && !a.external && !a.agentId && a.sessionId === sessionId);
+        sub = pending.find(a => a.type === p.agent_type) || (p.agent_type ? null : pending[0]);
+        if (sub) sub.agentId = p.agent_id;
+        else sub = createSubagent({ key: `sub:${p.agent_id}`, type: p.agent_type, sessionId, agentId: p.agent_id });
+      }
+      refreshSubagent(sub);
+      setStatus(sub, 'working', sub.description || msg('AgentOffice.Activity.ReadingBrief'), 'plan');
+      break;
+    }
+
+    case 'SubagentStop': {
+      const sub = findSubagent(a => a.agentId === p.agent_id)
+        || (p.agent_id ? null : findSubagent(a => !a.external && a.sessionId === sessionId && a.status === 'working'));
+      if (sub && sub.status !== 'done') {
+        refreshSubagent(sub);
+        setStatus(sub, 'done', msg('AgentOffice.Activity.Completed'), null);
+        addLog(sub, msg('AgentOffice.Activity.Completed'), 'done');
+      }
+      break;
+    }
+
+    case 'Stop':
+      if (!p.agent_id) finishForegroundWork(sessionId);
+      // A soft stop asked from the page wins over the inbox: the turn ends.
+      if (claude.stopRequested) { claude.stopRequested = false; claude.stopping = false; }
+      else if (!p.agent_id && nonce && INBOX_ON && inbox.hasQueued(sessionId)) {
+        // Messages are waiting: the answer blocks the stop and Claude goes on with them. Only queued
+        // messages block, so a Stop that comes back with stop_hook_active and an empty inbox ends
+        // the turn (no loop); a message that is never acknowledged fails after 3 issues.
+        deliverOnStop = true;
+        setStatus(claude, 'working', msg('AgentOffice.Activity.ReadingOwnerMessage'), 'plan');
+        break;
+      }
+      setStatus(claude, 'done', msg('AgentOffice.Activity.TaskDone'), null);
+      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done');
+      break;
+
+    case 'SessionEnd':
+      removeSession(sessionId);
+      addLog(claude, msg('AgentOffice.Log.LeftOffice'), 'idle');
+      break;
+
+    default:
+      addLog(owner, ev, owner.status);
+  }
+
+  // Soft stop asked from the page: the next tool hook of the session answers continue:false,
+  // which makes Claude Code stop the turn. A new prompt from the user cancels the request.
+  let hookOutput = null;
+  if (ev === 'UserPromptSubmit' && claude.stopRequested) { claude.stopRequested = false; claude.stopping = false; }
+  if (claude.stopRequested && STOPPABLE_EVENTS.has(ev)) {
+    hookOutput = { continue: false, stopReason: 'Dừng từ AgentOffice' };
+    if (!p.agent_id) {
+      claude.stopRequested = false;
+      claude.stopping = false;
+      setStatus(claude, 'idle', msg('AgentOffice.Activity.StoppedFromOffice'), null);
+      addLog(claude, msg('AgentOffice.Activity.StoppedFromOffice'), 'idle');
+    }
+  }
+  // Messages from the page, handed to the main conversation (never to a subagent's hooks) at a tool
+  // boundary or when Claude is about to stop. The hook acknowledges what it printed.
+  let inboxIds = null;
+  const toolEnd = ev === 'PostToolUse' || ev === 'PostToolUseFailure';
+  if (!hookOutput && !p.agent_id && nonce && INBOX_ON && (toolEnd || deliverOnStop)) {
+    const taken = inbox.take(sessionId, nonce, inboxWrap, HOOK_TEXT_MAX);
+    if (taken.length) {
+      const text = taken.map(inboxWrap).join('\n\n');
+      hookOutput = deliverOnStop ? { decision: 'block', reason: text }
+        : { hookSpecificOutput: { hookEventName: ev, additionalContext: text } };
+      inboxIds = taken.map(m => m.id);
+      addLog(claude, msg('AgentOffice.Log.InboxHandedOver', { n: taken.length, ids: inboxIds.map(i => `#${i}`).join(', ') }), claude.status);
+    } else if (deliverOnStop) {
+      // Nothing fitted after all (cannot happen with one message under the limit): stop normally.
+      setStatus(claude, 'done', msg('AgentOffice.Activity.TaskDone'), null);
+      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done');
+    }
+  }
+  broadcast();
+  return { claude, hookOutput, inboxIds };
+}
+
+// ---------- messages to an open session (lib/session-inbox.js) ----------
+// CLAUDE_OFFICE_INBOX=0 turns the inbox off: /session/message only reopens sessions with --resume,
+// as before. CLAUDE_OFFICE_SOCKET=0 turns off only the delivery through Claude Code's own inbox
+// socket (the server then ignores /event/socket and never asks a hook for it).
+const INBOX_ON = process.env.CLAUDE_OFFICE_INBOX !== '0';
+const SOCKET_ON = INBOX_ON && process.env.CLAUDE_OFFICE_SOCKET !== '0' && process.platform === 'win32';
+// Hook output text cap: one message of up to MESSAGE_MAX characters plus its fixed header always
+// fits (Claude Code itself takes up to 10,000).
+const HOOK_TEXT_MAX = 4200;
+const inbox = createInbox({ textMax: 4000 });
+// Inbox timers (ack timeout, ttl, silent or gone sessions) and confirmation of socket deliveries
+// from the session's transcript.
+const INBOX_TICK_MS = 2000;
+function inboxTick() {
+  const lastSeenOf = sid => {
+    const c = agents.get(claudeId(sid));
+    return c && c.provider === 'claude' ? c.lastSeen || 0 : null;
+  };
+  const changed = inbox.tick(lastSeenOf);
+  for (const sid of inbox.sessions()) {
+    if (!inbox.issuedVia(sid, 'socket').length) continue;
+    // The session may have left meanwhile: its transcript is still known from recentSessions.
+    const c = agents.get(claudeId(sid));
+    const recent = c ? null : recentSessions.find(r => r.sessionId === sid);
+    const file = c ? c.transcript : recent && recent.transcript;
+    const info = file ? scanQueue.enqueue(file, { tail: true }) : null;
+    if (info && confirmSeen(c || { sessionId: sid }, info.inboxSeen)) changed.add(sid);
+  }
+  if (changed.size) broadcast();
+}
+
+// Socket messages the conversation shows (ids: a Set) are delivered. Returns how many.
+function confirmSeen(c, ids) {
+  if (!ids.size) return 0;
+  const pending = inbox.issuedVia(c.sessionId, 'socket').filter(id => ids.has(id));
+  const n = pending.length ? inbox.seen(c.sessionId, ids) : 0;
+  if (n && c.id) addLog(c, msg('AgentOffice.Log.InboxDelivered', { n, ids: pending.map(i => `#${i}`).join(', ') }), c.status);
+  return n;
+}
+if (INBOX_ON) {
+  setInterval(() => {
+    try { inboxTick(); } catch (e) { console.error('inbox tick failed:', e.message); }
+  }, INBOX_TICK_MS).unref();
+}
+
+const STOPPABLE_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart']);
+
+// Sessions that left recently, so the page can reopen them with claude --resume.
+const recentSessions = [];
+function removeSession(sessionId) {
+  const c = agents.get(claudeId(sessionId));
+  // Only a Claude session can be reopened with --resume.
+  if (c && c.cwd && c.provider === 'claude') {
+    const i = recentSessions.findIndex(r => r.sessionId === sessionId);
+    if (i >= 0) recentSessions.splice(i, 1);
+    const info = c.transcript ? transcripts.get(c.transcript) : null;
+    recentSessions.unshift({
+      sessionId, name: c.name, cwd: c.cwd, leftAt: now(), transcript: c.transcript || null, pid: c.pid || null,
+      pidCreated: c.pidCreated || null,
+      defaultName: (info && info.title) || path.basename(c.cwd),
+    });
+    recentSessions.length = Math.min(recentSessions.length, 20);
+  }
+  for (const a of list()) if (a.sessionId === sessionId) removeAgent(a);
+  messagingSockets.delete(sessionId);
+  // What the session did not get yet can only reach it by reopening it (the page offers that).
+  inbox.sessionGone(sessionId);
+  rebalanceDepartments();
+}
+
+// ---------- coordinators of other CLIs (agy, later Gemini CLI): lib/external-session.js ----------
+// Their module owns their lifetime (housekeeping leaves them alone); they never enter recentSessions.
+const { createExternalSessions } = require('./lib/external-session');
+const externalSessions = createExternalSessions({
+  agents, now, seatCoordinator, removeAgent, rebalanceDepartments, setStatus, addLog, broadcast,
+  nameFor: sessionId => names.get(sessionId) || null,
+});
+// upsertExternalSession({ provider, sessionId, cwd, status, activity, model }) -> agent
+const upsertExternalSession = payload => externalSessions.upsert(payload);
+// removeExternalSession(agentId) -> true when it was in the office
+const removeExternalSession = id => externalSessions.remove(id);
+
+// Actions that drive a claude process (chat, resume, kill, stop) refuse other providers here, not
+// only by hiding buttons on the page.
+const CLAUDE_ONLY = 'AgentOffice.Error.ClaudeOnly';
+function requireClaude(c) {
+  if (c && c.provider !== 'claude') throw labelError(CLAUDE_ONLY);
+  return c;
+}
+
+// A foreground gemini/agy call whose PostToolUse never came would stay "working" (sessions closed
+// without SessionEnd: see livenessTick). Caches of things that are gone are pruned.
+const TRANSCRIPT_CACHE_MS = 10 * 60000;
+function housekeeping() {
+  let changed = false;
+  for (const a of list()) {
+    if (a.external && !a.background && a.status === 'working' && now() - a.joinedAt > EXTERNAL_MAX_MS) {
+      finishExternal(a, null, msg('AgentOffice.Activity.NoEndAfter20Min'));
+      changed = true;
+    }
+  }
+  for (const [id, t] of lastResumeAt) if (now() - t > RESEND_GUARD_MS) lastResumeAt.delete(id);
+  for (const [id, t] of endedSessions) if (now() - t > ENDED_SESSION_KEEP_MS) endedSessions.delete(id);
+  const inUse = new Set(list().map(a => a.transcript).filter(Boolean));
+  for (const [file, info] of transcripts) {
+    if (!inUse.has(file) && now() - info.checkedAt > TRANSCRIPT_CACHE_MS) transcripts.delete(file);
+  }
+  const liveTranscripts = coordinators().map(c => c.transcript).filter(Boolean);
+  for (const [dir, run] of workflowRuns) {
+    const sessionGone = !liveTranscripts.some(t => run.sessionTranscript === t);
+    // A finished run is kept until its journal is too old to be picked up again as a new run.
+    const expired = run.finishedAt && now() - run.lastChange > WORKFLOW_MAX_AGE_MS + 60000;
+    if (sessionGone || expired) workflowRuns.delete(dir);
+  }
+  if (changed) broadcast();
+}
+setInterval(() => {
+  try { housekeeping(); } catch (e) { console.error('housekeeping failed:', e.message); }
+}, 60000).unref();
+
+// Claude coordinators that left without SessionEnd (terminal window closed, process killed, crash):
+// a known claude pid that no longer exists makes the coordinator say goodbye within one tick; with
+// no known pid, the old silence rule (STALE_SESSION_MS) applies. A live process keeps its
+// coordinator however long it is silent. Subagents leave with it (removeSession), and the end is
+// recorded like a SessionEnd so a late async event cannot bring the session back.
+function livenessTick() {
+  const leaving = sessionsToRemove(coordinators(), { now: now(), staleMs: STALE_SESSION_MS });
+  for (const { sessionId, reason } of leaving) {
+    const c = agents.get(claudeId(sessionId));
+    if (!c) continue;
+    endedSessions.set(sessionId, now());
+    removeSession(sessionId);
+    if (reason === 'gone') addLog(c, msg('AgentOffice.Log.TerminalClosed'), 'idle');
+  }
+  if (leaving.length) broadcast();
+}
+setInterval(() => {
+  try { livenessTick(); } catch (e) { console.error('liveness check failed:', e.message); }
+}, LIVENESS_TICK_MS).unref();
+
+// ---------- session control: find the claude process, open new sessions ----------
+const { spawn } = require('child_process');
+const IS_WINDOWS = process.platform === 'win32';
+
+// Secrets kept in files inside the user's profile, created once and never logged:
+// - page token: served inside our own pages; page actions and sensitive GETs must send it back.
+//   Kept across restarts so a tab that is already open keeps working.
+// - hook token: hooks/send-event.cjs reads it and sends it with every event, so a web page cannot
+//   post fake events to /event.
+const PAGE_TOKEN = loadToken(path.join(os.homedir(), '.claude', '.office-page-token'), 24, 'page token');
+const HOOK_TOKEN = loadToken(path.join(os.homedir(), '.claude', '.office-hook-token'), 32, 'hook token');
+
+// Reads a hex token of `bytes` random bytes from file, or writes a new one when the file is
+// missing or malformed.
+function loadToken(file, bytes, label) {
+  try {
+    const t = fs.readFileSync(file, 'utf8').trim();
+    if (new RegExp(`^[a-f0-9]{${bytes * 2}}$`).test(t)) return t;
+    console.error(`${label} file is malformed, writing a new one`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.error(`${label} file unreadable, writing a new one:`, e.code || e.message);
+  }
+  const t = crypto.randomBytes(bytes).toString('hex');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, t, { encoding: 'utf8', mode: 0o600 });
+  console.log(`${label} created: ${file}`);
+  return t;
+}
+
+function tokenEquals(given, expected) {
+  if (typeof given !== 'string') return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function powershellJson(script, timeout = 8000) {
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+        if (err) return resolve(null);
+        try { resolve(JSON.parse(stdout)); } catch { resolve(null); }
+      });
+  });
+}
+
+// Creation time of a process (FILETIME as a string), so a reused pid can be told apart.
+const CREATED_COLUMN = "@{n='Created';e={if ($_.CreationDate) { [string]$_.CreationDate.ToFileTimeUtc() }}}";
+
+// A hook runs as claude.exe -> shell -> node (hook). The hook sends its parent pid; walk up from
+// there to the claude.exe process, one process per query (at most 6), instead of listing every
+// process. This only works while the hook's process chain is alive, which is why the SessionStart
+// hook does the same walk itself and sends the result (see hooks/send-event.cjs).
+// Returns { pid, created } or null.
+async function findClaudePid(startPid) {
+  if (!IS_WINDOWS || !startPid) return null;
+  const row = await powershellJson(
+    `$id = ${Number(startPid)}; for ($i = 0; $i -lt 6 -and $id; $i++) { `
+    + `$p = Get-CimInstance Win32_Process -Filter "ProcessId=$id"; if (-not $p) { break }; `
+    + `if ($p.Name -match '^claude(\\.exe)?$') { $p | Select-Object ProcessId,${CREATED_COLUMN} | ConvertTo-Json -Compress; exit }; `
+    + `$id = $p.ParentProcessId }; '{}'`, 30000);
+  return row && row.ProcessId ? { pid: row.ProcessId, created: row.Created || null } : null;
+}
+
+// One process: { Name, Created }, {} when there is no such process, null when the query failed.
+// The query can take over 10 s on a busy machine, hence the long timeout.
+function processInfo(pid) {
+  return powershellJson(
+    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}'; `
+    + `if ($p) { $p | Select-Object Name,${CREATED_COLUMN} | ConvertTo-Json -Compress } else { '{}' }`, 30000);
+}
+
+// Before killing or reopening a session: 'gone' | 'claude' | 'other' | 'unknown'. A failed or
+// timed-out query is 'unknown', never "gone". With a known creation time, a claude.exe that reuses
+// the pid of the original process counts as 'other'.
+async function claudeProcessState(pid, created) {
+  pid = Number(pid);
+  if (!Number.isInteger(pid) || pid <= 0) return 'gone';
+  try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') return 'gone'; }
+  const info = await processInfo(pid);
+  if (!info || typeof info !== 'object') return 'unknown';
+  if (!info.Name) return 'gone';
+  if (!/^claude(\.exe)?$/i.test(info.Name)) return 'other';
+  if (created && info.Created && String(info.Created) !== String(created)) return 'other';
+  return 'claude';
+}
+
+// The pid of a session's claude process. Claude Code gives its hooks CLAUDE_PID (the hook forwards
+// it as X-Office-Claude-Pid); a newer value replaces an older one. Without it, walk up from the
+// hook's parent. Runs after the hook got its answer.
+async function trackClaudePid(claude, headers) {
+  if (!agents.has(claude.id)) return; // the session already left (e.g. SessionEnd)
+  // One claude process per session: a pid another session already has is a wrong match.
+  const usable = pid => (pid && !coordinators().some(o => o !== claude && o.pid === pid) ? pid : null);
+  const header = String(headers['x-office-claude-pid'] || '');
+  const claudePid = /^\d{1,10}$/.test(header) ? Number(header) : 0;
+  if (claudePid) {
+    if (claudePid === claude.pid || !usable(claudePid)) return;
+    claude.pid = claudePid;
+    claude.pidCreated = null;
+    broadcast();
+    const info = await processInfo(claudePid);
+    // Only if no newer pid arrived meanwhile.
+    if (claude.pid === claudePid && info && /^claude(\.exe)?$/i.test(info.Name || '')) claude.pidCreated = info.Created || null;
+    return;
+  }
+  const ppidHeader = String(headers['x-office-hook-ppid'] || '');
+  const ppid = /^\d{1,10}$/.test(ppidHeader) ? Number(ppidHeader) : 0;
+  if (claude.pid || !ppid || claude.pidLookup) return;
+  // Older Claude Code without CLAUDE_PID (works only if the lookup finishes before the hook
+  // process chain exits).
+  claude.pidLookup = true;
+  const found = await findClaudePid(ppid);
+  if (!claude.pid && agents.has(claude.id) && found && usable(found.pid)) {
+    claude.pid = found.pid;
+    claude.pidCreated = found.created;
+    broadcast();
+  }
+  if (claude.pid) claude.pidLookup = false;
+  else setTimeout(() => { claude.pidLookup = false; }, 60000).unref(); // retry later
+}
+
+// Folders a new session may start in: every repo under D:\Project\git (except the old "hrm"
+// folder) and D:\Brainstorm. CLAUDE_OFFICE_ROOTS (";"-separated) replaces the defaults.
+// Cached: the snapshot (sent on every event) includes the list.
+const ROOTS_CACHE_MS = 30000;
+let rootsCache = { at: 0, roots: [] };
+function allowedRoots() {
+  if (now() - rootsCache.at < ROOTS_CACHE_MS) return rootsCache.roots.slice();
+  let roots = [];
+  if (process.env.CLAUDE_OFFICE_ROOTS) roots = process.env.CLAUDE_OFFICE_ROOTS.split(';').filter(Boolean);
+  else {
+    try {
+      for (const d of fs.readdirSync('D:\\Project\\git', { withFileTypes: true })) {
+        if (d.isDirectory() && !d.name.startsWith('.') && d.name.toLowerCase() !== 'hrm') roots.push(path.join('D:\\Project\\git', d.name));
+      }
+    } catch { /* folder missing */ }
+    if (fs.existsSync('D:\\Brainstorm')) roots.push('D:\\Brainstorm');
+  }
+  rootsCache = { at: now(), roots };
+  return roots.slice();
+}
+
+// dir is one of the allowed roots or inside one (compared as text, before touching the disk).
+function underAllowedRoot(dir) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)) return false;
+  const d = path.resolve(dir).toLowerCase();
+  return allowedRoots().some(r => {
+    const root = path.resolve(r).toLowerCase();
+    return d === root || d.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  });
+}
+
+// A folder a terminal may be opened in: an existing local folder whose path has no characters
+// cmd.exe or the launch script treat specially.
+function checkLaunchDir(dir) {
+  if (typeof dir !== 'string' || !dir || dir.length > 260 || !path.isAbsolute(dir)
+    || /^[\\/]{2}/.test(dir) || /[;%"\u0000-\u001f\u007f]/.test(dir)) {
+    throw labelError('AgentOffice.Error.BadDir');
+  }
+  let st;
+  try { st = fs.statSync(dir); } catch { throw labelError('AgentOffice.Error.DirMissing'); }
+  if (!st.isDirectory()) throw labelError('AgentOffice.Error.DirMissing');
+}
+
+// The program that runs claude (lib/claude-launch.js): CLAUDE_OFFICE_CLAUDE_EXE, else the native
+// install, else claude.exe on PATH, else an npm claude.cmd resolved to the program it starts (never
+// run through cmd.exe). Throws an error that says how to fix it.
+function claudeProgram() {
+  return claudeLaunch.resolveClaude({
+    override: process.env.CLAUDE_OFFICE_CLAUDE_EXE || '', homedir: os.homedir(), pathEnv: process.env.PATH || '',
+    nodeExe: process.execPath,
+  });
+}
+
+const PROMPT_FILE_TTL_MS = 10 * 60000; // fallback cleanup if the terminal never starts
+const LAUNCH_MARKER = claudeLaunch.LAUNCH_MARKER;
+
+// Opens a new terminal window running claude in dir (Windows Terminal, else a PowerShell window).
+// The command goes through cmd.exe, whose command line is capped at 8191 characters, so the prompt
+// is not put on it: it goes to a temp file that the (short) -EncodedCommand script reads and deletes
+// before starting claude (lib/claude-launch.js). Nothing but the fixed title and the base64 script
+// reaches the cmd.exe line; the prompt only ever reaches the argv of an .exe.
+// marker (hex): set as CLAUDE_OFFICE_MARKER for claude; its hooks forward it so the server can tie
+// the new session to whoever opened it (lib/tasks.js).
+function openSession({ dir, prompt, resume, marker } = {}) {
+  checkLaunchDir(dir);
+  if (resume && !UUID.test(String(resume))) throw labelError('AgentOffice.Error.BadSessionId');
+  if (resume && externalSessions.hasSessionId(String(resume))) throw labelError(CLAUDE_ONLY);
+  if (prompt !== undefined && prompt !== null && typeof prompt !== 'string') throw labelError('AgentOffice.Error.BadPrompt');
+  const program = claudeProgram();
+  let promptFile = null;
+  if (prompt) {
+    promptFile = path.join(os.tmpdir(), `claude-office-prompt-${crypto.randomBytes(8).toString('hex')}.txt`);
+    fs.writeFileSync(promptFile, prompt, { encoding: 'utf8', mode: 0o600 });
+    const file = promptFile;
+    setTimeout(() => fs.rm(file, { force: true }, () => {}), PROMPT_FILE_TTL_MS).unref();
+  }
+  const script = claudeLaunch.launchScript({ dir, exe: program.exe, args: program.args, resume, promptFile, marker });
+  const hasWt = fs.existsSync(path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', 'wt.exe'));
+  // The folder is set by the script.
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', claudeLaunch.launchCommand(script, hasWt)], {
+    cwd: dir, detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true,
+  });
+  child.on('error', e => console.error('terminal launch failed:', e.message)); // must not crash the server
+  child.unref();
+}
+
+async function killSession(c) {
+  requireClaude(c);
+  const pid = c.pid;
+  if (!pid) throw labelError('AgentOffice.Error.PidUnknown');
+  if (c.killing) throw labelError('AgentOffice.Error.KillInProgress');
+  c.killing = true;
+  try {
+    const state = await claudeProcessState(pid, c.pidCreated);
+    if (state === 'unknown') throw labelError('AgentOffice.Error.ProcessUnknown');
+    if (state !== 'claude') throw labelError('AgentOffice.Error.ProcessNotClaude');
+    // taskkill /T also ends what the session started (shells, MCP servers). Its exit code is not
+    // reliable (non-zero when a child is already gone), so check the process itself afterwards and
+    // end it directly (TerminateProcess) if it is still there.
+    await new Promise(resolve => {
+      execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 20000 }, () => resolve());
+    });
+    // EPERM means the process exists but belongs to someone else: still alive.
+    const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+    if (alive()) {
+      try { process.kill(pid); } catch { /* exited meanwhile, or not ours */ }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    if (alive()) throw labelError('AgentOffice.Error.KillFailed');
+    addLog(c, msg('AgentOffice.Log.SessionKilled', { pid }), 'idle');
+    removeSession(c.sessionId);
+  } finally {
+    c.killing = false;
+  }
+}
+
+// Token usage keeps changing while agents think, so every transcript in use is queued again every
+// few seconds, whether or not a page is open (the state is then current when one opens).
+setInterval(() => {
+  for (const a of list()) {
+    try {
+      if (a.kind === 'claude') { scanQueue.enqueue(a.transcript, { tail: true }); scanWorkflows(a); }
+      else refreshSubagent(a);
+    } catch (e) { console.error('transcript rescan failed:', e.message); }
+  }
+  broadcast(); // workflow progress; sent only if the snapshot changed
+}, TRANSCRIPT_RECHECK_MS).unref();
+
+// Background reader: one budget per tick, then what was read is copied onto the agents.
+setInterval(() => {
+  if (!scanQueue.size) return;
+  try {
+    const t0 = performance.now();
+    const changed = scanQueue.drain();
+    perf.scanMs.add(performance.now() - t0);
+    if (!changed.size) return;
+    for (const a of list()) {
+      if (!a.transcript || !changed.has(a.transcript)) continue;
+      const info = transcripts.get(a.transcript);
+      if (a.kind === 'claude') a.name = sessionName(a, info, a.name);
+      applyTranscript(a, info);
+    }
+    broadcast();
+  } catch (e) { console.error('transcript scan failed:', e.message); }
+}, SCAN_TICK_MS).unref();
+
+// ---------- token cost (from ccusage) ----------
+// ccusage reads the same transcripts and prices them; one run takes ~20 s, so it runs in the
+// background every few minutes and only while someone watches. Session cost includes subagents.
+const { execFile } = require('child_process');
+const COST_REFRESH_MS = 5 * 60000;
+const COST_TIMEZONE = process.env.CLAUDE_OFFICE_TZ || 'Asia/Bangkok';
+const BLOCK_REFRESH_MS = 60000;
+const costs = { sessions: new Map(), today: null, updatedAt: null, attemptAt: null, running: false, error: null,
+  block: null, blockAt: null, blockRunning: false, warning: null };
+// Background refreshes are not awaited: their failures are logged, never left unhandled.
+const inBackground = (what, promise) => promise.catch(e => console.error(`${what} failed:`, e && e.message));
+
+// ccusage before 20.1 reports each workflow run as its own session, so a coordinator's cost
+// misses its workflow subagents. The session report therefore needs 20.1+: the global install
+// when it is new enough (fast), else npx ccusage@latest (correct, over a minute per run).
+// daily and blocks are not affected, so they always use the global install when there is one.
+const MIN_CCUSAGE = [20, 1, 0];
+const GLOBAL_CCUSAGE = process.env.CCUSAGE_CLI
+  || path.join(process.env.APPDATA || '', 'npm', 'node_modules', 'ccusage', 'src', 'cli.js');
+
+function globalCcusageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(GLOBAL_CCUSAGE), '..', 'package.json'), 'utf8'));
+    return String(pkg.version).split('.').map(Number);
+  } catch { return null; }
+}
+
+function globalIsNewEnough(v) {
+  for (let i = 0; i < 3; i++) if ((v[i] || 0) !== MIN_CCUSAGE[i]) return (v[i] || 0) > MIN_CCUSAGE[i];
+  return true;
+}
+
+function ccusageCommand(args, needsLatest) {
+  const v = globalCcusageVersion();
+  if (process.env.CCUSAGE_CLI || (v && (!needsLatest || globalIsNewEnough(v)))) {
+    if (needsLatest) costs.warning = null; // updated since the warning was raised
+    return [process.execPath, [GLOBAL_CCUSAGE, ...args], {}];
+  }
+  if (!costs.warning) {
+    costs.warning = v
+      ? msg('AgentOffice.Cost.CcusageOld', { version: v.join('.') })
+      : msg('AgentOffice.Cost.CcusageMissing');
+    console.error(costs.warning.text);
+  }
+  return ['npx', ['-y', 'ccusage@latest', ...args], { shell: process.platform === 'win32' }];
+}
+
+function runCcusage(args, needsLatest = false) {
+  const [cmd, argv, opts] = ccusageCommand([...args, '--json', '--offline', '-z', COST_TIMEZONE], needsLatest);
+  return new Promise((resolve, reject) => {
+    execFile(cmd, argv, { ...opts, timeout: 300000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+      if (err) return reject(err);
+      try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
+    });
+  });
+}
+
+const dateStamp = d => new Intl.DateTimeFormat('en-CA', { timeZone: COST_TIMEZONE }).format(d).replace(/-/g, '');
+
+async function refreshCosts() {
+  if (costs.running) return;
+  costs.running = true;
+  costs.attemptAt = Date.now();
+  broadcast();
+  try {
+    const today = dateStamp(new Date());
+    // Sessions active since yesterday cover everything that can still be in the office.
+    const since = dateStamp(new Date(Date.now() - 24 * 3600000));
+    const [daily, report] = await Promise.all([
+      runCcusage(['daily', '--since', today]),
+      runCcusage(['session', '--since', since], true),
+      refreshBlock(),
+    ]);
+    const row = (daily.daily || []).find(r => r.period && r.period.replace(/-/g, '') === today);
+    costs.today = row ? claudeCost(row) : 0;
+    costs.sessions = new Map((report.session || []).map(s => [s.period, {
+      usd: claudeCost(s), tokens: s.totalTokens || 0, output: s.outputTokens || 0,
+    }]));
+    costs.updatedAt = Date.now();
+    costs.error = null;
+  } catch (e) {
+    costs.error = msg('AgentOffice.Cost.CcusageFailed');
+    console.error('ccusage failed:', e.message);
+  } finally {
+    costs.running = false;
+  }
+  for (const a of list()) applyCost(a);
+  broadcast();
+}
+
+// Current 5-hour usage block of the account (what the subscription limit counts against).
+async function refreshBlock() {
+  if (costs.blockRunning) return; // one ccusage blocks run at a time (npx can take minutes)
+  costs.blockRunning = true;
+  try {
+    const out = await runCcusage(['blocks', '--active']);
+    const b = (out.blocks || []).find(x => x.isActive);
+    costs.block = b ? {
+      start: Date.parse(b.startTime), end: Date.parse(b.endTime), usd: b.costUSD || 0,
+      tokens: b.totalTokens || 0, output: (b.tokenCounts || {}).outputTokens || 0,
+      costPerHour: (b.burnRate || {}).costPerHour || 0,
+      projectedUsd: (b.projection || {}).totalCost || null,
+    } : null;
+    costs.blockAt = Date.now();
+  } catch (e) {
+    console.error('ccusage blocks failed:', e.message);
+  } finally {
+    costs.blockRunning = false;
+  }
+  broadcast();
+}
+
+// Only Claude models count (ccusage also reports other coding agents found on the machine).
+function claudeCost(row) {
+  const parts = row.modelBreakdowns || [];
+  if (!parts.length) return row.totalCost || 0;
+  return parts.filter(m => String(m.modelName).startsWith('claude-')).reduce((s, m) => s + (m.cost || 0), 0);
+}
+
+function applyCost(a) {
+  if (a.kind === 'claude') a.cost = costs.sessions.get(a.sessionId) || null;
+}
+
+setInterval(() => { if (clients.size) inBackground('cost refresh', refreshCosts()); }, COST_REFRESH_MS).unref();
+setInterval(() => { if (clients.size && !costs.running) inBackground('block refresh', refreshBlock()); }, BLOCK_REFRESH_MS).unref();
+
+// ---------- subscription limits (the % Claude Code's /usage shows) ----------
+// Asks Anthropic with the OAuth token Claude Code keeps in ~/.claude/.credentials.json. The file is
+// read on every call because Claude Code refreshes the token; this server never refreshes it, never
+// logs it and never sends it to the page.
+const https = require('https');
+const PLAN_REFRESH_MS = 60000;
+const CREDENTIALS_FILE = path.join(os.homedir(), '.claude', '.credentials.json');
+const plan = { limits: null, updatedAt: null, attemptAt: null, error: null, running: false };
+const GET_JSON_MAX_BYTES = 1024 * 1024;
+const GET_JSON_TOTAL_MS = 30000;
+
+function limitLabel(l) {
+  if (l.kind === 'session') return msg('AgentOffice.Usage.LimitSession');
+  if (l.kind === 'weekly_all') return msg('AgentOffice.Usage.LimitWeek');
+  const model = l.scope && l.scope.model && l.scope.model.display_name;
+  return model ? msg('AgentOffice.Usage.LimitWeekModel', { model: String(model).slice(0, 60) }) : msg('AgentOffice.Usage.LimitWeekOther');
+}
+
+// Settles exactly once, whatever happens to the connection: error, early close, an oversized body,
+// or a server that keeps the connection open without finishing (overall time limit).
+function getJson(url, headers) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, v) => { if (settled) return; settled = true; clearTimeout(overall); fn(v); };
+    const fail = e => finish(reject, e);
+    const req = https.get(url, { headers, timeout: 15000 }, res => {
+      const chunks = [];
+      let size = 0;
+      res.on('data', c => {
+        size += c.length;
+        if (size > GET_JSON_MAX_BYTES) { fail(labelError('AgentOffice.Error.ResponseTooLarge')); req.destroy(); return; }
+        chunks.push(c);
+      });
+      res.on('error', fail);
+      res.on('aborted', () => fail(labelError('AgentOffice.Error.ConnectionDropped')));
+      res.on('close', () => { if (!res.complete) fail(labelError('AgentOffice.Error.ConnectionDropped')); });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return fail(Object.assign(new Error(`HTTP ${res.statusCode}`), { status: res.statusCode }));
+        try { finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { fail(labelError('AgentOffice.Error.ResponseNotJson')); }
+      });
+    });
+    const overall = setTimeout(() => { fail(labelError('AgentOffice.Error.Timeout')); req.destroy(); }, GET_JSON_TOTAL_MS);
+    req.on('timeout', () => req.destroy(labelError('AgentOffice.Error.Timeout')));
+    req.on('error', fail);
+  });
+}
+
+async function refreshPlan() {
+  if (plan.running) return;
+  plan.running = true;
+  plan.attemptAt = Date.now();
+  try {
+    let oauth;
+    try { oauth = JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8')).claudeAiOauth; } catch { oauth = null; }
+    if (!oauth || !oauth.accessToken) throw labelError('AgentOffice.Usage.NoLogin');
+    if (oauth.expiresAt && oauth.expiresAt < Date.now()) throw labelError('AgentOffice.Usage.TokenExpired');
+    const out = await getJson('https://api.anthropic.com/api/oauth/usage', {
+      Authorization: `Bearer ${oauth.accessToken}`,
+      'anthropic-beta': 'oauth-2025-04-20',
+      'User-Agent': 'claude-office',
+    });
+    plan.limits = (out.limits || []).map(l => ({
+      kind: l.kind, ...keyed('label', limitLabel(l)), percent: l.percent_precise ?? l.percent ?? 0,
+      severity: l.severity, resetsAt: l.resets_at ? Date.parse(l.resets_at) : null,
+    }));
+    plan.updatedAt = Date.now();
+    plan.error = null;
+  } catch (e) {
+    plan.error = e.status === 401 ? msg('AgentOffice.Usage.TokenRejected')
+      : msg('AgentOffice.Usage.FetchFailed', { error: errorMsg(e) });
+  } finally {
+    plan.running = false;
+  }
+  broadcast();
+}
+setInterval(() => { if (clients.size) inBackground('plan refresh', refreshPlan()); }, PLAN_REFRESH_MS).unref();
+
+// ---------- workflow progress ----------
+// A Workflow run writes <session>/subagents/workflows/<run>/journal.jsonl: one "started" line per
+// agent (with its phase) and one "result" line when it finishes. Progress = results / started,
+// like Claude Code's own workflow status line. Name and phase list come from the Workflow call.
+const WORKFLOW_DONE_QUIET_MS = 45000;   // all agents finished and nothing new for this long: run is over
+const WORKFLOW_SHOW_DONE_MS = 120000;   // keep a finished run on screen this long
+const WORKFLOW_MAX_AGE_MS = 10 * 60000; // ignore runs untouched this long (e.g. at server start)
+const workflowRuns = new Map(); // run dir -> progress
+
+function noteWorkflowLaunch(c, input) {
+  const script = String(input.script || '');
+  const meta = script.slice(0, 3000); // export const meta = {...} opens every workflow script
+  const name = input.name
+    || (input.scriptPath && path.basename(String(input.scriptPath)).replace(/\.[^.]+$/, ''))
+    || (meta.match(/name\s*:\s*['"`]([^'"`]+)['"`]/) || [])[1] || null;
+  const phasesBlock = (meta.match(/phases\s*:\s*\[([^\]]*)\]/) || [])[1] || '';
+  const phases = [...phasesBlock.matchAll(/title\s*:\s*['"`]([^'"`]+)['"`]/g)].map(m => m[1]);
+  (c.pendingWorkflows = c.pendingWorkflows || []).push({ name, phases, t: now() });
+}
+
+const WORKFLOW_PENDING_MS = 2 * 60000; // a Workflow call not matched to a run dir by then is dropped
+
+function scanWorkflows(c) {
+  if (!c.transcript) return;
+  if (c.pendingWorkflows) c.pendingWorkflows = c.pendingWorkflows.filter(p => now() - p.t < WORKFLOW_PENDING_MS);
+  const root = path.join(c.transcript.replace(/\.jsonl$/, ''), 'subagents', 'workflows');
+  let dirs;
+  try { dirs = fs.readdirSync(root); } catch { c.workflows = []; return; }
+  const shown = [];
+  for (const d of dirs) {
+    try {
+      const item = scanWorkflowRun(c, path.join(root, d), d);
+      if (item) shown.push(item);
+    } catch (e) { console.error('workflow scan failed:', e.message); }
+  }
+  c.workflows = shown.sort((x, y) => x.elapsedMs - y.elapsedMs);
+}
+
+// Complete lines appended to file since state.offset (state keeps offset and the unfinished line).
+function readNewLines(file, state) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    if (!state.offset || size < state.offset) { state.offset = 0; state.rest = ''; }
+    if (size === state.offset) return [];
+    const buf = Buffer.allocUnsafe(size - state.offset);
+    const n = fs.readSync(fd, buf, 0, buf.length, state.offset);
+    state.offset += n;
+    const lines = (state.rest + buf.subarray(0, n).toString('utf8')).split('\n');
+    state.rest = lines.pop();
+    return lines.filter(Boolean);
+  } catch { return []; }
+  finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ } }
+}
+
+// One run folder: its progress entry, or null when it is not shown.
+function scanWorkflowRun(c, dir, d) {
+  const journal = path.join(dir, 'journal.jsonl');
+  let st;
+  try { st = fs.statSync(journal); } catch { return null; }
+  let run = workflowRuns.get(dir);
+  if (!run) {
+    if (now() - st.mtimeMs > WORKFLOW_MAX_AGE_MS) return null;
+    const born = fs.statSync(dir).birthtimeMs || st.birthtimeMs || now();
+    const pending = (c.pendingWorkflows || []).findIndex(p => Math.abs(p.t - born) < 60000);
+    const meta = pending >= 0 ? c.pendingWorkflows.splice(pending, 1)[0] : {};
+    run = { id: d, dir, name: meta.name || d, phases: meta.phases || [], startedAt: born, size: 0,
+      started: new Set(), done: new Set(), phase: null, lastChange: now(), finishedAt: null,
+      sessionTranscript: c.transcript };
+    workflowRuns.set(dir, run);
+  }
+  if (st.size !== run.size) {
+    run.size = st.size;
+    run.lastChange = now();
+    for (const line of readNewLines(journal, run)) {
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (e.type === 'started' && e.agentId) { run.started.add(e.agentId); if (e.phase) run.phase = e.phase; }
+      if (e.type === 'result' && e.agentId) run.done.add(e.agentId);
+    }
+  }
+  if (!run.finishedAt && run.started.size && run.done.size >= run.started.size && now() - run.lastChange > WORKFLOW_DONE_QUIET_MS) {
+    run.finishedAt = run.lastChange;
+  }
+  if (run.finishedAt && now() - run.finishedAt > WORKFLOW_SHOW_DONE_MS) return null;
+  // Output tokens of all the run's agents, as far as the background scan has read them. These are
+  // always read from the start (no tail start), so their running totals are complete.
+  let output = 0;
+  for (const f of fs.readdirSync(dir)) {
+    if (!/^agent-.*\.jsonl$/.test(f)) continue;
+    const info = scanQueue.enqueue(path.join(dir, f));
+    output += info.outDone + info.lastMsg.out;
+  }
+  const phaseIndex = run.phase ? run.phases.indexOf(run.phase) : -1;
+  return {
+    id: run.id, name: run.name, phase: run.phase, phaseIndex, phaseCount: run.phases.length,
+    started: run.started.size, done: run.done.size, output,
+    elapsedMs: (run.finishedAt || now()) - run.startedAt, finished: !!run.finishedAt,
+  };
+}
+
+// ---------- SSE ----------
+// Fields of an agent that stay on the server (paths, process bookkeeping, the launch marker).
+const PRIVATE_AGENT_FIELDS = ['transcript', 'marker', 'pidCreated', 'pidLookup', 'killing', 'isNew', 'lastEventTs'];
+function publicAgent(a) {
+  const out = { ...a };
+  for (const k of PRIVATE_AGENT_FIELDS) delete out[k];
+  return out;
+}
+
+function snapshot() {
+  const all = list();
+  // waiting: how many of a coordinator's subagents are still working (it stays at its desk meanwhile).
+  return {
+    agents: all.map(a => a.kind === 'claude'
+      ? { ...publicAgent(a), waiting: all.filter(s => s.parent === a.id && s.status === 'working').length,
+        inboxCount: inbox.count(a.sessionId), inboxSocket: messagingSockets.has(a.sessionId) }
+      : publicAgent(a)),
+    log,
+    tokensPerMinute: tokensPerMinute(),
+    roots: allowedRoots(),
+    recentSessions: recentSessions.filter(r => !agents.has(claudeId(r.sessionId))).slice(0, 10)
+      .map(({ sessionId, name, cwd, leftAt }) => ({ sessionId, name, cwd, leftAt })),
+    cost: { today: costs.today, updatedAt: costs.updatedAt, running: costs.running, ...keyed('error', costs.error),
+      block: costs.block, ...keyed('warning', costs.warning) },
+    plan: { limits: plan.limits, updatedAt: plan.updatedAt, ...keyed('error', plan.error) },
+    contextWindow: CONTEXT_WINDOW,
+    inboxEnabled: INBOX_ON,
+    capacity: { hall: HALL_SEATS, departments: DEPARTMENTS, deptSeats: DEPT_SEATS, hues: DEPT_HUES },
+    ...Object.assign({}, ...modules.map(m => {
+      try { return m.snapshot ? m.snapshot() : {}; } catch (e) { console.error('module snapshot failed:', e.message); return {}; }
+    })),
+  };
+}
+
+// A secret can sit in free text (a command line, a tool name sent by a broken client): KEY=value
+// assignments and quoted strings are masked before diagnostics leave the server.
+// Not meant for whole commands or prompts: diagnostics only hold short, validated fields.
+function redactText(s) {
+  return String(s)
+    .replace(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("[^"]*"|'[^']*'|\S+)/g, '$1=[redacted]')
+    .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [redacted]')
+    .replace(/(--?[A-Za-z-]*(?:token|key|secret|password|passwd|pat)[A-Za-z-]*)(\s+|=)\S+/gi, '$1$2[redacted]')
+    .replace(/"[^"]*"?|'[^']*'?/g, '"[redacted]"');
+}
+
+function redactEvent(e) {
+  const out = {};
+  for (const [k, v] of Object.entries(e)) out[k] = typeof v === 'string' ? redactText(v) : v;
+  return out;
+}
+
+const SSE_MAX_CLIENTS = 20;
+
+// A dead or broken stream is dropped instead of throwing out of whoever called broadcast().
+function writeClients(data) {
+  for (const res of clients) {
+    if (res.writableEnded || res.destroyed) { clients.delete(res); continue; }
+    try { res.write(data); } catch { clients.delete(res); }
+  }
+}
+
+// broadcast() only marks the state dirty: one timer builds the snapshot at most every
+// BROADCAST_COALESCE_MS and sends it only when it differs from the last one sent. A new viewer
+// gets its own snapshot when it connects.
+const BROADCAST_COALESCE_MS = 150;
+let broadcastTimer = null;
+let lastSent = '';
+function broadcast() {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(flushBroadcast, BROADCAST_COALESCE_MS);
+}
+
+function flushBroadcast() {
+  broadcastTimer = null;
+  if (!clients.size) { lastSent = ''; return; }
+  let json;
+  try { json = JSON.stringify(snapshot()); } catch (e) { console.error('snapshot failed:', e.message); return; }
+  if (json === lastSent) return;
+  lastSent = json;
+  const t = Date.now();
+  perf.broadcasts.push(t);
+  while (perf.broadcasts[0] < t - 60000) perf.broadcasts.shift();
+  perf.snapshotBytes = json.length;
+  writeClients(`data: ${json}\n\n`);
+}
+
+setInterval(() => writeClients(': ping\n\n'), 25000).unref();
+
+// ---------- HTTP ----------
+// Every response: not framable (clickjacking), no MIME sniffing.
+function securityHeaders(res) {
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+}
+
+// No-op once a response has started, so a late error can never write a second response.
+function sendJson(res, code, obj) {
+  if (res.headersSent || res.writableEnded) return;
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+// Pages that get the page token, compared on the resolved, lower-cased path.
+const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html']);
+
+function serveStatic(res, pathname) {
+  let urlPath;
+  try { urlPath = decodeURIComponent(pathname); } catch { return sendJson(res, 400, { error: 'bad path' }); }
+  if (urlPath.includes('\0')) return sendJson(res, 400, { error: 'bad path' });
+  const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+  const file = path.resolve(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return sendJson(res, 403, { error: 'forbidden' });
+  // Decide on the resolved path: "/assets/..%2findex.html" is index.html, and NTFS ignores case.
+  const norm = path.relative(PUBLIC_DIR, file).replace(/\\/g, '/').toLowerCase();
+  fs.readFile(file, (err, buf) => {
+    if (err) return sendJson(res, 404, { error: 'not found' });
+    if (TOKEN_PAGES.has(norm)) {
+      buf = Buffer.from(buf.toString('utf8').replace('</head>', `<meta name="office-token" content="${PAGE_TOKEN}">\n</head>`));
+    }
+    // Sprites swap many times a second while agents animate: they must come from the browser cache.
+    const cache = norm.startsWith('assets/') && !TOKEN_PAGES.has(norm) ? 'public, max-age=86400' : 'no-store';
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(norm)] || 'application/octet-stream', 'Cache-Control': cache });
+    res.end(buf);
+  });
+}
+
+const PAGE_BODY_MAX = 64 * 1024;
+
+const DRAIN_MAX = 4 * 1024 * 1024;
+const DRAIN_MS = 5000;
+
+// Reads a JSON object body and hands it to onBody (which may be async; a throw becomes a 400).
+// Over the limit: 413 at once, then the rest of the upload is read and dropped so the client can
+// read that answer (closing while it still sends makes it see a reset instead). An upload that
+// goes on past DRAIN_MAX more bytes or DRAIN_MS is cut off.
+function readJson(req, res, limit, onBody) {
+  const chunks = [];
+  let size = 0;
+  let tooBig = false;
+  req.on('data', c => {
+    size += c.length;
+    if (tooBig) { if (size > limit + DRAIN_MAX) req.destroy(); return; }
+    if (size <= limit) { chunks.push(c); return; }
+    tooBig = true;
+    chunks.length = 0;
+    res.setHeader('Connection', 'close');
+    sendJson(res, 413, { error: 'payload too large' });
+    const cutOff = setTimeout(() => req.destroy(), DRAIN_MS);
+    req.once('end', () => clearTimeout(cutOff));
+    req.once('close', () => clearTimeout(cutOff));
+  });
+  req.on('end', () => {
+    if (tooBig) return;
+    const raw = Buffer.concat(chunks);
+    let body;
+    try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { error: 'invalid JSON' }); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'body must be a JSON object' });
+    Promise.resolve().then(() => onBody(body, raw))
+      .catch(e => sendJson(res, 400, errorBody(e)));
+  });
+}
+
+// Error reply: the text, plus its resource key when the error was raised with labelError.
+function errorBody(e) {
+  const m = e && isMsg(e.i18n) ? e.i18n : null;
+  return m ? keyed('error', m) : { error: String((e && e.message) || e) };
+}
+
+// ---------- hook payload validation ----------
+// Everything in a hook payload is checked here; handleEvent only sees the cleaned copy.
+const FIELD_MAX = 256;
+const PATH_MAX = 1024;
+const AGENT_ID = /^[\w-]{1,128}$/;
+const SESSION_ID = /^[\w.-]{1,128}$/;
+const INPUT_TEXT_FIELDS = ['file_path', 'notebook_path', 'path', 'pattern', 'description', 'query', 'url',
+  'subagent_type', 'name', 'model', 'scriptPath'];
+
+// Absolute local path: no UNC share or device path (\\server\..., \\?\..., \\.\...), which would make
+// Windows contact another machine (NTLM) or a device.
+const isLocalAbsolute = v => path.isAbsolute(v) && !/^[\\/]{2}/.test(v) && !v.includes('\0');
+const textField = (v, max = FIELD_MAX) => (typeof v === 'string' && v.length <= max ? v : undefined);
+
+// Only transcripts under ~/.claude/projects are ever opened.
+function transcriptPath(v) {
+  if (typeof v !== 'string' || v.length > PATH_MAX || !isLocalAbsolute(v) || !/\.jsonl$/i.test(v)) return undefined;
+  const full = path.resolve(v);
+  return full.toLowerCase().startsWith(PROJECTS_DIR.toLowerCase() + path.sep) ? full : undefined;
+}
+
+function cleanToolInput(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const k of INPUT_TEXT_FIELDS) if (typeof raw[k] === 'string') out[k] = raw[k].slice(0, 4096);
+  if (typeof raw.command === 'string') out.command = raw.command.slice(0, GEMINI_COMMAND_MAX);
+  if (typeof raw.script === 'string') out.script = raw.script.slice(0, 3000); // only its meta header is read
+  if (raw.run_in_background === true) out.run_in_background = true;
+  return out;
+}
+
+function sanitizeEvent(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('payload must be a JSON object');
+  const sessionId = raw.session_id;
+  if (sessionId !== undefined && !(typeof sessionId === 'string' && SESSION_ID.test(sessionId))) throw new Error('invalid session_id');
+  const agentId = raw.agent_id ?? undefined;
+  if (agentId !== undefined && !(typeof agentId === 'string' && AGENT_ID.test(agentId))) throw new Error('invalid agent_id');
+  return {
+    hook_event_name: textField(raw.hook_event_name, 64) || textField(raw.event, 64),
+    session_id: sessionId,
+    cwd: typeof raw.cwd === 'string' && raw.cwd.length <= PATH_MAX && isLocalAbsolute(raw.cwd) ? raw.cwd : undefined,
+    transcript_path: transcriptPath(raw.transcript_path),
+    tool_name: textField(raw.tool_name, 128),
+    tool_use_id: textField(raw.tool_use_id, 128),
+    agent_id: agentId,
+    agent_type: textField(raw.agent_type, 128),
+    prompt: typeof raw.prompt === 'string' ? raw.prompt.slice(0, 1000) : undefined,
+    tool_input: cleanToolInput(raw.tool_input),
+    tool_response: raw.tool_response,
+    keys: Object.keys(raw).slice(0, 40).join(',').slice(0, 400),
+  };
+}
+
+// Requests from hooks/send-event.cjs (POST /event, /event/socket, /event/ack). A web page cannot
+// produce an accepted request: it would need the hook token to sign it (lib/hook-auth.js), and any
+// Origin or cross-site Sec-Fetch-Site header (which browsers add and the hook never sends) is
+// refused, as is a non-JSON content type. The hook token itself never travels: requests are
+// signed, and every answer is signed back so the hook only acts on what this server said.
+const replayGuard = hookAuth.createReplayGuard({ startedAt: SERVER_STARTED_AT });
+let oldHookLogged = false;
+function handleHookRequest(req, res, onEvent) {
+  if (req.headers.origin !== undefined) return sendJson(res, 403, { error: 'origin not allowed' });
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'none') return sendJson(res, 403, { error: 'cross-site request' });
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return sendJson(res, 415, { error: 'json only' });
+  const auth = hookAuth.parseAuthHeaders(req.headers);
+  if (auth === 'proto') {
+    // A hook from before signed requests (it would send the raw token): refuse, say so once.
+    if (!oldHookLogged) {
+      oldHookLogged = true;
+      console.error('Từ chối sự kiện hook không ký (hook bản cũ). Hook và server phải cùng phiên bản: cập nhật repo rồi khởi động lại server.');
+    }
+    return sendJson(res, 403, { error: 'hook protocol' });
+  }
+  if (typeof auth === 'string') return sendJson(res, 403, { error: auth });
+  readJson(req, res, MAX_BODY, (body, raw) => {
+    if (!hookAuth.sigEquals(auth.sig, hookAuth.signRequest(HOOK_TOKEN, auth.ts, auth.nonce, raw))) {
+      return sendJson(res, 403, { error: 'bad hook signature' });
+    }
+    const fresh = replayGuard.check(auth.ts, auth.nonce);
+    if (fresh) return sendJson(res, 403, { error: fresh });
+    const reply = onEvent(body, auth.nonce);
+    sendSigned(res, auth.nonce, reply);
+  });
+}
+
+// A 200 answer signed for the request with this nonce.
+function sendSigned(res, nonce, obj) {
+  if (res.headersSent || res.writableEnded) return;
+  const text = JSON.stringify(obj);
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Office-Reply-Auth': hookAuth.signReply(HOOK_TOKEN, nonce, text),
+  });
+  res.end(text);
+}
+
+// POST /event: one hook event.
+function handleHookPost(req, res) {
+  const t0 = hookStartTime(req.headers['x-office-hook-t0']);
+  handleHookRequest(req, res, (body, nonce) => {
+    const started = performance.now();
+    const event = sanitizeEvent(body);
+    const { claude, hookOutput, inboxIds } = handleEvent(event, t0, nonce);
+    perf.handleMs.add(performance.now() - started);
+    const present = agents.has(claude.id); // false when the event was SessionEnd
+    // Launch marker of a session opened by the office (see openSession): the first value stays.
+    const marker = String(req.headers['x-office-marker'] || '');
+    if (present && !claude.marker && LAUNCH_MARKER.test(marker)) claude.marker = marker;
+    if (present) emitModules(claude);
+    // SessionStart hooks first look up the claude pid (async, ~1 s): not a round trip Claude waits on.
+    if (t0 && event.hook_event_name !== 'SessionStart') perf.hookRoundTripMs.add(Date.now() - t0);
+    if (present) inBackground('claude pid lookup', trackClaudePid(claude, req.headers));
+    const reply = { ok: true };
+    if (hookOutput) reply.hook = hookOutput;
+    if (inboxIds && inboxIds.length) reply.inboxIds = inboxIds;
+    // Asks the SessionStart hook for the session's inbox address, now that this answer proves the
+    // server knows the hook token (the hook checks the signature before sending anything).
+    if (event.hook_event_name === 'SessionStart' && present && SOCKET_ON && claude.provider === 'claude') reply.socket = true;
+    return reply;
+  });
+}
+
+// POST /event/socket {session_id, socket, token}: the inbox address of a Claude session. Kept in
+// messagingSockets only (never on the agent, in the snapshot, on disk or in logs).
+const messagingSockets = new Map(); // sessionId -> { socket, token }
+function handleSocketPost(req, res) {
+  handleHookRequest(req, res, body => {
+    if (!SOCKET_ON) return { ok: true, ignored: true };
+    const sid = body.session_id;
+    if (typeof sid !== 'string' || !SESSION_ID.test(sid)) throw new Error('invalid session_id');
+    if (!hookAuth.isLocalPipe(body.socket)) throw new Error('invalid socket');
+    if (!hookAuth.isMessagingToken(body.token)) throw new Error('invalid token');
+    const c = agents.get(claudeId(sid));
+    if (!c || c.provider !== 'claude') return { ok: true, ignored: true };
+    messagingSockets.set(sid, { socket: body.socket, token: body.token });
+    broadcast();
+    return { ok: true };
+  });
+}
+
+// POST /event/ack {session_id, ids, nonce}: the hook printed the messages it got in the answer to
+// the request with that nonce. Only that session's messages, only that issue.
+function handleAckPost(req, res) {
+  handleHookRequest(req, res, body => {
+    const sid = body.session_id;
+    if (typeof sid !== 'string' || !SESSION_ID.test(sid)) throw new Error('invalid session_id');
+    if (!Array.isArray(body.ids) || body.ids.length > 20 || !body.ids.every(i => typeof i === 'string' && /^[a-f0-9]{8}$/.test(i))) {
+      throw new Error('invalid ids');
+    }
+    if (typeof body.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(body.nonce)) throw new Error('invalid nonce');
+    const n = inbox.ack(sid, body.ids, body.nonce);
+    if (n) {
+      const c = agents.get(claudeId(sid));
+      if (c) addLog(c, msg('AgentOffice.Log.InboxDelivered', { n, ids: body.ids.map(i => `#${i}`).join(', ') }), c.status);
+      broadcast();
+    }
+    return { ok: true, acked: n };
+  });
+}
+
+// X-Office-Hook-T0: when the hook process started (epoch ms). Used to measure the hook round trip
+// and to order events of one session (hooks run on this machine, so the clocks agree). A value
+// that is not a plausible recent time is ignored.
+const HOOK_T0_PAST_MS = 10 * 60000;
+const HOOK_T0_FUTURE_MS = 5000;
+function hookStartTime(header) {
+  const t = Number(header);
+  if (!Number.isFinite(t)) return null;
+  const n = Date.now();
+  return t > n - HOOK_T0_PAST_MS && t < n + HOOK_T0_FUTURE_MS ? t : null;
+}
+
+const LOCAL_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const PAGE_ACTIONS = new Set(['/cost/refresh', '/move', '/session/stop', '/session/kill', '/session/new',
+  '/session/rename', '/session/message']);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MESSAGE_MAX = 4000;
+const RESEND_GUARD_MS = 60000; // a session just reopened cannot be reopened again meanwhile
+const lastResumeAt = new Map(); // sessionId -> time it was reopened (pruned by housekeeping)
+
+// An agent's coordinator: the agent itself when it is one, otherwise its parent.
+function ownerOf(a) {
+  return a ? (a.kind === 'claude' ? a : agents.get(a.parent)) : null;
+}
+
+function coordinatorOf(id) {
+  const c = ownerOf(agents.get(id));
+  if (!c) throw labelError('AgentOffice.Error.CoordinatorNotFound');
+  return c;
+}
+
+// The session a chat refers to: an agent id (a subagent means its coordinator), the session id of a
+// coordinator in the office, or the session id of a session that left recently.
+function chatSession(id) {
+  id = typeof id === 'string' ? id : '';
+  if (!id) throw labelError('AgentOffice.Error.SessionIdMissing');
+  const c = requireClaude(ownerOf(agents.get(id) || agents.get(claudeId(id))));
+  if (externalSessions.hasSessionId(id)) throw labelError(CLAUDE_ONLY);
+  if (c) return { live: c, sessionId: c.sessionId, name: c.name, cwd: c.cwd, pid: c.pid, pidCreated: c.pidCreated, transcript: c.transcript };
+  const r = recentSessions.find(x => x.sessionId === id);
+  if (r) return { live: null, sessionId: r.sessionId, name: r.name, cwd: r.cwd, pid: r.pid, pidCreated: r.pidCreated, transcript: r.transcript };
+  throw labelError('AgentOffice.Error.SessionNotFound');
+}
+
+// Reopens a session with claude --resume (chat messages and "reopen" of a session). Allowed only
+// when nothing of the session is working and its claude process is gone: two claude processes on
+// one session would both append to the same transcript. A session whose pid is unknown may still
+// be reopened (owner's decision). The folder must be inside an allowed root.
+// processGone: the caller just found the session's claude process gone (or the session silent
+// after an inbox message), so a "working" status left over from it does not block.
+async function resumeSession(s, prompt, { processGone = false } = {}) {
+  requireClaude(s.live);
+  if (externalSessions.hasSessionId(s.sessionId)) throw labelError(CLAUDE_ONLY);
+  if (!processGone && s.live && (s.live.status === 'working' || list().some(x => x.parent === s.live.id && x.status === 'working'))) {
+    throw labelError('AgentOffice.Error.SessionBusy');
+  }
+  if (!UUID.test(s.sessionId)) throw labelError('AgentOffice.Error.BadSessionId');
+  checkSessionRoot(s);
+  if (now() - (lastResumeAt.get(s.sessionId) || 0) < RESEND_GUARD_MS) {
+    throw labelError('AgentOffice.Error.JustReopened');
+  }
+  // Claim the session before the (slow) process check, so a double send cannot open two terminals.
+  lastResumeAt.set(s.sessionId, now());
+  try {
+    if (s.pid) {
+      const proc = await claudeProcessState(s.pid, s.pidCreated);
+      if (proc === 'claude') throw labelError('AgentOffice.Error.StillOpenInTerminal');
+      if (proc === 'unknown') throw labelError('AgentOffice.Error.ProcessCheckFailed');
+    }
+    openSession({ dir: s.cwd, prompt, resume: s.sessionId });
+  } catch (e) {
+    lastResumeAt.delete(s.sessionId);
+    throw e;
+  }
+}
+
+// The session's folder must be inside an allowed root, for a reopen and for a message to an open
+// session alike.
+function checkSessionRoot(s) {
+  if (!s.cwd || !underAllowedRoot(s.cwd)) {
+    throw labelError('AgentOffice.Error.SessionDirNotAllowed');
+  }
+}
+
+// At most MESSAGES_PER_MINUTE messages a minute go into one open session.
+const MESSAGES_PER_MINUTE = 6;
+const messageTimes = new Map(); // sessionId -> times of accepted messages (last minute)
+function takeMessageSlot(sessionId) {
+  const recent = (messageTimes.get(sessionId) || []).filter(t => now() - t < 60000);
+  if (recent.length >= MESSAGES_PER_MINUTE) {
+    messageTimes.set(sessionId, recent);
+    throw labelError('AgentOffice.Error.TooManyMessages', { n: MESSAGES_PER_MINUTE });
+  }
+  recent.push(now());
+  messageTimes.set(sessionId, recent);
+}
+
+// Writes one message into the session's own inbox socket (Claude Code cross-session messaging):
+// the auth line with the session's messaging token, then the message line. Resolves true when the
+// pipe took both lines, false otherwise (the message then waits for the hooks).
+const SOCKET_WRITE_MS = 3000;
+function writeToSocket(target, text) {
+  return new Promise(resolve => {
+    if (!target || !hookAuth.isLocalPipe(target.socket) || !hookAuth.isMessagingToken(target.token)) return resolve(false);
+    let done = false;
+    const finish = ok => { if (!done) { done = true; clearTimeout(timer); sock.destroy(); resolve(ok); } };
+    const sock = net.connect(target.socket);
+    const timer = setTimeout(() => finish(false), SOCKET_WRITE_MS);
+    sock.on('error', () => finish(false));
+    sock.on('connect', () => {
+      const lines = `${JSON.stringify({ type: 'auth', token: target.token })}\n`
+        + `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`;
+      sock.end(lines, () => finish(true));
+    });
+  });
+}
+
+// Puts a message into an open session: through its inbox socket when known (it reaches even an
+// idle session), else into the inbox the hooks drain. Logged on the page either way.
+async function queueMessage(c, text, { watchSilence }) {
+  takeMessageSlot(c.sessionId);
+  const m = inbox.add(c.sessionId, text, { watchSilence });
+  let via = 'hook';
+  const target = SOCKET_ON ? messagingSockets.get(c.sessionId) : null;
+  if (target && await writeToSocket(target, inboxWrap(m))) {
+    inbox.markSocket(c.sessionId, m.id);
+    via = 'socket';
+  } else if (target) {
+    messagingSockets.delete(c.sessionId); // the pipe is gone or refused: stop trying it
+  }
+  addLog(c, msg(via === 'socket' ? 'AgentOffice.Log.PageMessageSocket' : 'AgentOffice.Log.PageMessageHook', { time: hhmmText(m.t), id: m.id }), c.status);
+  return { queued: true, id: m.id, via, idle: c.status !== 'working', sessionId: c.sessionId };
+}
+
+// POST /session/message {id, text} or {id, reopen: <inbox id>}.
+// - Session open in the office, claude process alive (or not known yet): the message goes into the
+//   session (queueMessage). With no known pid, a session that sends no hook event for 2 minutes
+//   gets its message marked "resume" and the page offers to reopen it.
+// - Session gone, or its claude process ended: reopen with claude --resume <id> "<message>".
+// - reopen: a message marked "resume" is sent by reopening the session.
+async function sendSessionMessage(body) {
+  const s = chatSession(body.id);
+  if (body.reopen !== undefined) {
+    if (!INBOX_ON || typeof body.reopen !== 'string' || !/^[a-f0-9]{8}$/.test(body.reopen)) throw labelError('AgentOffice.Error.BadInboxId');
+    const m = inbox.get(s.sessionId, body.reopen);
+    if (!m || m.status !== 'resume') throw labelError('AgentOffice.Error.NotWaitingReopen');
+    await resumeSession(s, m.text, { processGone: true });
+    inbox.reopened(s.sessionId, m.id);
+    if (s.live) addLog(s.live, msg('AgentOffice.Log.ReopenWithMessage', { id: m.id }), s.live.status);
+    return { body: { opened: true, sessionId: s.sessionId } };
+  }
+  if (body.text !== undefined && body.text !== null && typeof body.text !== 'string') throw labelError('AgentOffice.Error.BadMessage');
+  const text = (body.text || '').trim();
+  if (!text) throw labelError('AgentOffice.Error.EmptyMessage');
+  if (text.length > MESSAGE_MAX) throw labelError('AgentOffice.Error.MessageTooLong', { n: MESSAGE_MAX });
+  let processGone = false;
+  if (INBOX_ON && s.live) {
+    checkSessionRoot(s);
+    const proc = s.pid ? await claudeProcessState(s.pid, s.pidCreated) : 'unknown';
+    // The session may have left while the process was checked.
+    const c = agents.get(s.live.id);
+    if (c && (proc === 'claude' || proc === 'unknown')) {
+      return { body: await queueMessage(c, text, { watchSilence: proc !== 'claude' }) };
+    }
+    processGone = proc === 'gone' || proc === 'other';
+  }
+  await resumeSession(s, text, { processGone });
+  if (s.live) addLog(s.live, msg('AgentOffice.Log.ResumeMessage', { text: short(text, 50) }), s.live.status);
+  return { body: { opened: true, sessionId: s.sessionId } };
+}
+
+// GET /session/inbox?id=... : the messages sent from the page to a session and where each one is.
+// Message text: page token, like the chat history.
+function sessionInbox(params) {
+  const s = chatSession(params.get('id'));
+  return { sessionId: s.sessionId, enabled: INBOX_ON, messages: inbox.list(s.sessionId) };
+}
+
+// GET /session/messages?id=... : chat history of a session. Conversation text is more sensitive
+// than the live snapshot, so it needs the page token like the actions.
+function sessionMessages(params) {
+  const s = chatSession(params.get('id'));
+  if (!s.transcript) return { sessionId: s.sessionId, name: s.name, messages: [] };
+  let messages;
+  try { messages = readChatTurns(s.transcript); } catch (e) {
+    if (e.code === 'ENOENT') return { sessionId: s.sessionId, name: s.name, messages: [] };
+    throw labelError('AgentOffice.Error.TranscriptUnreadable');
+  }
+  return { sessionId: s.sessionId, name: s.name, messages };
+}
+
+async function pageAction(pathname, body) {
+  switch (pathname) {
+    case '/cost/refresh':
+      inBackground('cost refresh', refreshCosts());
+      inBackground('plan refresh', refreshPlan());
+      return { status: 202, body: { running: true } };
+    case '/move': {
+      const c = coordinatorOf(body.id);
+      moveCoordinator(c, body.room);
+      return { body: { room: c.room } };
+    }
+    case '/session/stop': {
+      const c = requireClaude(coordinatorOf(body.id));
+      if (c.status !== 'working' && !list().some(s => s.parent === c.id && s.status === 'working')) {
+        throw labelError('AgentOffice.Error.NothingToStop');
+      }
+      c.stopRequested = true;
+      c.stopping = true;
+      addLog(c, msg('AgentOffice.Log.StopRequested'), c.status);
+      return { body: { pending: true } };
+    }
+    case '/session/kill': {
+      const c = coordinatorOf(body.id);
+      await killSession(c);
+      return { body: { killed: true } };
+    }
+    case '/session/new': {
+      if (body.prompt !== undefined && body.prompt !== null && typeof body.prompt !== 'string') throw labelError('AgentOffice.Error.BadPrompt');
+      const prompt = body.prompt || '';
+      if (prompt.length > MESSAGE_MAX) throw labelError('AgentOffice.Error.PromptTooLong', { n: MESSAGE_MAX });
+      if (body.resume) {
+        const resume = String(body.resume);
+        if (!UUID.test(resume)) throw labelError('AgentOffice.Error.BadSessionId');
+        const s = chatSession(resume);
+        await resumeSession(s, prompt);
+        return { body: { opened: true, dir: s.cwd } };
+      }
+      const dir = typeof body.dir === 'string' ? body.dir : '';
+      const root = allowedRoots().find(r => r.toLowerCase() === dir.toLowerCase());
+      if (!root) throw labelError('AgentOffice.Error.DirNotAllowed');
+      openSession({ dir: root, prompt });
+      return { body: { opened: true, dir: root } };
+    }
+    case '/session/rename': {
+      const a = agents.get(String(body.id || ''));
+      if (!a || a.kind !== 'claude') throw labelError('AgentOffice.Error.RenameCoordinatorOnly');
+      if (body.name !== undefined && body.name !== null && typeof body.name !== 'string') throw labelError('AgentOffice.Error.BadName');
+      return { body: renameSession(a.sessionId, body.name) };
+    }
+    case '/session/message':
+      return sendSessionMessage(body);
+    default:
+      throw new Error('unknown action');
+  }
+}
+
+function route(req, res) {
+  // Only answer requests addressed to localhost (blocks DNS-rebinding pages).
+  if (!LOCAL_HOSTS.has(String(req.headers.host || '').toLowerCase())) return sendJson(res, 403, { error: 'bad host' });
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { return sendJson(res, 400, { error: 'bad url' }); }
+  const { pathname, searchParams } = url;
+
+  if (req.method === 'POST' && pathname === '/event') return handleHookPost(req, res);
+  if (req.method === 'POST' && pathname === '/event/socket') return handleSocketPost(req, res);
+  if (req.method === 'POST' && pathname === '/event/ack') return handleAckPost(req, res);
+
+  // Actions from the page. They can open and kill processes, so each one must carry the token
+  // that only our own page knows (served inside the pages) and come from our own origin.
+  const moduleAction = req.method === 'POST' && moduleActions.get(pathname);
+  if (req.method === 'POST' && (PAGE_ACTIONS.has(pathname) || moduleAction)) {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    const origin = req.headers.origin;
+    if (origin && !LOCAL_ORIGINS.has(origin)) return sendJson(res, 403, { error: 'bad origin' });
+    if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+      return sendJson(res, 415, { error: 'json only' });
+    }
+    readJson(req, res, PAGE_BODY_MAX, async body => {
+      const out = (moduleAction ? await moduleAction(body) : await pageAction(pathname, body)) || {};
+      broadcast();
+      sendJson(res, out.status || 200, { ok: true, ...out.body });
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/events') {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !LOCAL_ORIGINS.has(origin)) return sendJson(res, 403, { error: 'bad origin' });
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin' && site !== 'none') return sendJson(res, 403, { error: 'cross-site request' });
+    if (clients.size >= SSE_MAX_CLIENTS) return sendJson(res, 503, { error: 'too many viewers' });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+    clients.add(res);
+    const drop = () => clients.delete(res);
+    req.on('close', drop);
+    res.on('close', drop);
+    res.on('error', drop);
+    // First viewer after a while: fetch fresh numbers instead of waiting for the timer. A failed
+    // attempt also counts, so reconnecting pages do not retry in a tight loop.
+    if (!costs.attemptAt || Date.now() - costs.attemptAt > COST_REFRESH_MS) inBackground('cost refresh', refreshCosts());
+    if (!plan.attemptAt || Date.now() - plan.attemptAt > PLAN_REFRESH_MS) inBackground('plan refresh', refreshPlan());
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/session/inbox') {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    try { return sendJson(res, 200, sessionInbox(searchParams)); }
+    catch (e) { return sendJson(res, 400, errorBody(e)); }
+  }
+  if (req.method === 'GET' && pathname === '/session/messages') {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    try { return sendJson(res, 200, sessionMessages(searchParams)); }
+    catch (e) { return sendJson(res, 400, errorBody(e)); }
+  }
+  // Module reads (task prompts, source settings) are as sensitive as chat history: page token too.
+  if (req.method === 'GET' && moduleGets.has(pathname)) {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    Promise.resolve().then(() => moduleGets.get(pathname)(searchParams))
+      .then(out => sendJson(res, 200, out), e => sendJson(res, 400, errorBody(e)));
+    return;
+  }
+  for (const m of modules) if (m.handleRaw && m.handleRaw(req, res, pathname)) return;
+  if (req.method === 'GET' && pathname === '/state') return sendJson(res, 200, snapshot());
+  // Diagnostics: page token like the other sensitive reads; text fields are redacted.
+  if (req.method === 'GET' && (pathname === '/debug' || pathname === '/debug/perf')) {
+    if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
+    if (pathname === '/debug') return sendJson(res, 200, { events: rawEvents.map(redactEvent), nearMiss: [...nearMisses.values()] });
+    if (searchParams.get('reset') === '1') resetPerf();
+    return sendJson(res, 200, perfReport());
+  }
+  if (req.method === 'GET') return serveStatic(res, pathname);
+  sendJson(res, 405, { error: 'method not allowed' });
+}
+
+const server = http.createServer((req, res) => {
+  securityHeaders(res);
+  req.on('error', () => {}); // an aborted upload: nothing left to answer
+  res.on('error', () => {});
+  try {
+    route(req, res);
+  } catch (e) {
+    console.error('request failed:', (e && e.stack) || e);
+    if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+    else res.destroy();
+  }
+});
+
+// ---------- feature modules ----------
+// Each module in lib/ exports init(ctx) and optionally:
+//   actions: { '/path': async body => ({ status?, body? }) }  POST, page token + origin + JSON checked here
+//   gets:    { '/path': async searchParams => json }         GET, read-only, page token checked here
+//   handleRaw(req, res, pathname) -> true if it answered     (e.g. incoming webhooks)
+//   snapshot() -> fields merged into the live snapshot
+//   onSessionStart(coordinator)                               a new Claude session appeared
+const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch')];
+const moduleActions = new Map();
+const moduleGets = new Map();
+const moduleCtx = {
+  DATA_DIR,
+  agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
+  upsertExternalSession, removeExternalSession,
+  getLog: () => log,
+  modules: {}, // filled below: moduleCtx.modules.tasks, moduleCtx.modules.sources
+};
+fs.mkdirSync(moduleCtx.DATA_DIR, { recursive: true });
+for (const m of modules) {
+  if (m.name) moduleCtx.modules[m.name] = m;
+}
+for (const m of modules) {
+  if (m.init) m.init(moduleCtx);
+  for (const [p, fn] of Object.entries(m.actions || {})) moduleActions.set(p, fn);
+  for (const [p, fn] of Object.entries(m.gets || {})) moduleGets.set(p, fn);
+}
+// Called after each hook event: tells modules about sessions that just appeared.
+function emitModules(claude) {
+  if (!claude || !claude.isNew) return;
+  delete claude.isNew;
+  for (const m of modules) if (m.onSessionStart) { try { m.onSessionStart(claude); } catch (e) { console.error(e); } }
+}
+
+// A port already in use (another office, or another program) must stop this process: running on
+// without a listener would look alive and do nothing. No other port is tried.
+// Errors after that (e.g. a failed accept) are logged and the office keeps running.
+let listening = false;
+server.on('error', e => {
+  if (listening) { console.error('server error (kept running):', (e && e.message) || e); return; }
+  if (e && e.code === 'EADDRINUSE') {
+    console.error(`Cổng ${PORT} đang bị chiếm (${HOST}). Kiểm tra tiến trình giữ cổng bằng: netstat -ano | findstr :${PORT}`);
+  } else {
+    console.error(`Không mở được cổng ${PORT}:`, (e && e.message) || e);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, HOST, () => {
+  listening = true;
+  console.log(`Claude Office running at http://${HOST}:${PORT}`);
+});

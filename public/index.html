@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<!-- Top-down furniture symbols (from the Stitch design of this page) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="desk-coord" viewBox="0 0 56 44">
+      <ellipse cx="28" cy="36" rx="10" ry="6" fill="#302F3E"/>
+      <rect x="20" y="34" width="16" height="5" rx="2.5" fill="#1E1B18"/>
+      <rect x="4" y="6" width="48" height="24" rx="4" fill="#5B4B8A" stroke="#1E1B18" stroke-width="1.5"/>
+      <rect x="7" y="9" width="42" height="18" rx="2" fill="#6E5CA3"/>
+      <rect x="16" y="7" width="24" height="5" rx="1.5" fill="#1E1B18"/>
+      <rect x="18" y="8" width="20" height="3" rx="1" fill="#38BDF8"/>
+      <rect x="19" y="16" width="14" height="5" rx="1" fill="#1E1B18" opacity="0.85"/>
+      <circle cx="38" cy="18.5" r="2" fill="#1E1B18" opacity="0.85"/>
+    </symbol>
+    <symbol id="desk-dev" viewBox="0 0 52 42">
+      <ellipse cx="26" cy="35" rx="9" ry="5" fill="#33302C"/>
+      <rect x="19" y="33" width="14" height="4.5" rx="2" fill="#1E1B18"/>
+      <rect x="4" y="5" width="44" height="23" rx="4" fill="#7C5E3C" stroke="#1E1B18" stroke-width="1.5"/>
+      <rect x="7" y="8" width="38" height="17" rx="2" fill="#93714B"/>
+      <rect x="15" y="6" width="22" height="5" rx="1.5" fill="#1E1B18"/>
+      <rect x="17" y="7" width="18" height="3" rx="1" fill="#94A3B8"/>
+      <rect x="18" y="15" width="13" height="4.5" rx="1" fill="#1E1B18" opacity="0.8"/>
+      <circle cx="38" cy="14" r="2.2" fill="#FFF8F4" stroke="#1E1B18" stroke-width="0.8"/>
+    </symbol>
+    <symbol id="desk-dev-active" viewBox="0 0 52 42">
+      <ellipse cx="26" cy="35" rx="9" ry="5" fill="#33302C"/>
+      <rect x="19" y="33" width="14" height="4.5" rx="2" fill="#1E1B18"/>
+      <rect x="4" y="5" width="44" height="23" rx="4" fill="#7C5E3C" stroke="#1E1B18" stroke-width="1.5"/>
+      <rect x="7" y="8" width="38" height="17" rx="2" fill="#93714B"/>
+      <rect x="15" y="6" width="22" height="5" rx="1.5" fill="#1E1B18"/>
+      <rect x="17" y="7" width="18" height="3" rx="1" fill="#38BDF8"/>
+      <rect x="18" y="15" width="13" height="4.5" rx="1" fill="#1E1B18" opacity="0.8"/>
+      <circle cx="38" cy="14" r="2.2" fill="#FFF8F4" stroke="#1E1B18" stroke-width="0.8"/>
+    </symbol>
+    <symbol id="chair-aud" viewBox="0 0 24 22">
+      <rect x="3" y="4" width="18" height="14" rx="4" fill="#5B4B8A" stroke="#1E1B18" stroke-width="1.2"/>
+      <rect x="4" y="2" width="16" height="5" rx="2.5" fill="#463770" stroke="#1E1B18" stroke-width="1"/>
+    </symbol>
+    <symbol id="prop-bookshelf" viewBox="0 0 40 28">
+      <rect x="2" y="2" width="36" height="24" rx="3" fill="#6E4E2E" stroke="#1E1B18" stroke-width="1.5"/>
+      <rect x="5" y="5" width="30" height="8" rx="1" fill="#4A3C31"/>
+      <rect x="7" y="6" width="4" height="6" fill="#38BDF8"/><rect x="12" y="6" width="3" height="6" fill="#F59E0B"/>
+      <rect x="16" y="6" width="5" height="6" fill="#10B981"/><rect x="22" y="6" width="4" height="6" fill="#C3C0FF"/>
+      <rect x="27" y="6" width="5" height="6" fill="#EF4444"/>
+      <rect x="5" y="15" width="30" height="8" rx="1" fill="#4A3C31"/>
+      <rect x="7" y="16" width="5" height="6" fill="#10B981"/><rect x="13" y="16" width="4" height="6" fill="#38BDF8"/>
+      <rect x="18" y="16" width="6" height="6" fill="#F59E0B"/><rect x="26" y="16" width="5" height="6" fill="#C3C0FF"/>
+    </symbol>
+    <symbol id="prop-whiteboard" viewBox="0 0 40 28">
+      <rect x="2" y="2" width="36" height="24" rx="3" fill="#FFF8F4" stroke="#464555" stroke-width="1.5"/>
+      <rect x="6" y="6" width="8" height="6" rx="1" fill="#38BDF8"/>
+      <rect x="16" y="6" width="8" height="6" rx="1" fill="#F59E0B"/>
+      <rect x="26" y="6" width="8" height="6" rx="1" fill="#10B981"/>
+      <line x1="6" y1="16" x2="34" y2="16" stroke="#C7C4D8" stroke-width="1.5" stroke-linecap="round"/>
+      <line x1="6" y1="20" x2="24" y2="20" stroke="#C7C4D8" stroke-width="1.5" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="prop-server" viewBox="0 0 36 28">
+      <rect x="3" y="2" width="30" height="24" rx="3" fill="#1E1B18" stroke="#100E0B" stroke-width="1.5"/>
+      <rect x="6" y="5" width="24" height="4" rx="1" fill="#33302C"/><circle cx="9" cy="7" r="1.2" fill="#10B981"/>
+      <rect x="6" y="12" width="24" height="4" rx="1" fill="#33302C"/><circle cx="9" cy="14" r="1.2" fill="#38BDF8"/>
+      <rect x="6" y="19" width="24" height="4" rx="1" fill="#33302C"/><circle cx="9" cy="21" r="1.2" fill="#10B981"/>
+    </symbol>
+    <symbol id="prop-plant" viewBox="0 0 28 28">
+      <circle cx="14" cy="14" r="10" fill="#006A61" stroke="#1E1B18" stroke-width="1.2"/>
+      <circle cx="10" cy="11" r="5" fill="#10B981"/><circle cx="18" cy="11" r="5" fill="#10B981"/>
+      <circle cx="14" cy="17" r="5" fill="#29A195"/><circle cx="14" cy="13" r="3.5" fill="#6BD8CB"/>
+    </symbol>
+    <symbol id="prop-sofa" viewBox="0 0 64 28">
+      <rect x="2" y="4" width="60" height="20" rx="5" fill="#5B4B8A" stroke="#1E1B18" stroke-width="1.5"/>
+      <rect x="6" y="4" width="52" height="6" rx="2" fill="#463770"/>
+      <rect x="4" y="8" width="6" height="14" rx="2" fill="#463770"/>
+      <rect x="54" y="8" width="6" height="14" rx="2" fill="#463770"/>
+      <line x1="24" y1="11" x2="24" y2="23" stroke="#1E1B18" stroke-width="1" opacity="0.4"/>
+      <line x1="40" y1="11" x2="40" y2="23" stroke="#1E1B18" stroke-width="1" opacity="0.4"/>
+    </symbol>
+    <symbol id="prop-table" viewBox="0 0 40 24">
+      <rect x="3" y="3" width="34" height="18" rx="4" fill="#7C5E3C" stroke="#1E1B18" stroke-width="1.4"/>
+      <rect x="6" y="6" width="28" height="12" rx="2" fill="#93714B"/>
+      <circle cx="14" cy="12" r="2.2" fill="#FFF8F4" stroke="#1E1B18" stroke-width="0.8"/>
+      <circle cx="26" cy="11" r="2.2" fill="#FFF8F4" stroke="#1E1B18" stroke-width="0.8"/>
+    </symbol>
+  </defs>
+</svg>
+<div class="app" id="app">
+  <header class="topbar">
+    <button class="icon-btn" id="toggle-left" title="Ẩn/hiện sơ đồ phòng" aria-label="Ẩn/hiện sơ đồ phòng" data-i18n-title="AgentOffice.Header.ToggleMap" data-i18n-aria-label="AgentOffice.Header.ToggleMap">◧</button>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" id="subtitle">—</div>
+      </div>
+    </div>
+    <nav class="views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <span class="view active" aria-current="page" title="Sơ đồ phòng" data-i18n-title="AgentOffice.Nav.Map"><i aria-hidden="true">▦</i><span class="v-label" data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></span>
+      <a class="view" href="/tasks.html" title="Bảng công việc" data-i18n-title="AgentOffice.Nav.Tasks"><i aria-hidden="true">☑</i><span class="v-label" data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <a class="view" href="/sources.html" title="Kết nối nguồn" data-i18n-title="AgentOffice.Nav.Sources"><i aria-hidden="true">⇄</i><span class="v-label" data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+    </nav>
+    <nav class="chips" id="chips" aria-label="Lọc agent theo trạng thái" data-i18n-aria-label="AgentOffice.Header.FilterLabel"></nav>
+    <div class="usage" id="usage">
+      <span class="usage-label" id="usage-label" data-i18n="AgentOffice.Usage.Label">Hạn mức</span>
+      <span class="mono" id="usage-text">—</span>
+      <div class="usage-bar"><i id="usage-bar"></i></div>
+    </div>
+    <button class="icon-btn" id="cost-refresh" title="Làm mới chi phí (chạy ccusage)" aria-label="Làm mới chi phí" data-i18n-title="AgentOffice.Header.CostRefreshTitle" data-i18n-aria-label="AgentOffice.Header.CostRefresh">↻</button>
+    <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
+    <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
+    <button class="btn primary" id="new-open" type="button" title="Mở một phiên Claude mới trong Windows Terminal" data-i18n-title="AgentOffice.Header.NewSessionTitle" data-i18n="AgentOffice.Header.NewSession">＋ Điều phối agent</button>
+    <button class="icon-btn" id="toggle-right" title="Ẩn/hiện chi tiết" aria-label="Ẩn/hiện chi tiết" data-i18n-title="AgentOffice.Header.ToggleDetail" data-i18n-aria-label="AgentOffice.Header.ToggleDetail">◨</button>
+  </header>
+
+  <div class="layout" id="layout">
+    <aside class="sidebar left">
+      <div class="section-head"><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span><span id="room-count"></span></div>
+      <ul class="room-list" id="room-list"></ul>
+      <div class="section-head"><span data-i18n="AgentOffice.Sidebar.OnlineAgents">Agent trực tuyến</span><span class="live" id="live-count"></span></div>
+      <div class="agent-list" id="agent-list"></div>
+    </aside>
+
+    <main class="center" id="center">
+      <div id="stage">
+        <div id="office">
+          <div id="rooms"></div>
+          <div id="furniture"></div>
+          <div id="people"></div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="sidebar right" id="detail">
+      <div class="empty" id="detail-empty" data-i18n="AgentOffice.Detail.Empty">Chọn một agent trên bản đồ hoặc trong danh sách.</div>
+      <div id="detail-body" hidden>
+        <div class="card profile-card">
+          <div class="profile">
+            <div class="avatar"><img id="d-avatar" alt=""></div>
+            <div class="profile-text">
+              <div class="d-name">
+                <span id="d-name"></span>
+                <button class="mini-btn" id="rename-btn" type="button" title="Đổi tên session" aria-label="Đổi tên session" data-i18n-title="AgentOffice.Detail.Rename" data-i18n-aria-label="AgentOffice.Detail.Rename">✎</button>
+                <span class="model" id="d-model"></span>
+              </div>
+              <div class="d-meta"><span class="state-chip" id="d-state"></span><span class="muted" id="d-room"></span></div>
+            </div>
+          </div>
+          <form class="rename-row" id="rename-row" hidden>
+            <input id="rename-input" type="text" maxlength="60" placeholder="Nhập tên session mới..." aria-label="Tên session mới" data-i18n-placeholder="AgentOffice.Detail.RenamePlaceholder" data-i18n-aria-label="AgentOffice.Detail.RenameLabel" autocomplete="off">
+            <button class="btn primary" id="rename-save" type="submit" data-i18n="AgentOffice.Common.Save">Lưu</button>
+            <button class="btn" id="rename-cancel" type="button" data-i18n="AgentOffice.Common.Cancel">Hủy</button>
+          </form>
+          <div class="muted small" id="rename-note" hidden></div>
+        </div>
+        <div class="tabs" role="tablist">
+          <button role="tab" data-tab="detail" class="active" data-i18n="AgentOffice.Detail.TabDetail">ⓘ Chi tiết</button>
+          <button role="tab" data-tab="log" data-i18n="AgentOffice.Detail.TabLog">☰ Log</button>
+          <button role="tab" data-tab="room" data-i18n="AgentOffice.Detail.TabRoom">⊞ Phòng</button>
+        </div>
+        <section class="tab" id="tab-detail">
+          <div class="card" id="d-sched" hidden>
+            <div class="row"><span class="label" data-i18n="AgentOffice.Sched.Status">Trạng thái</span><span class="mono" id="s-status">—</span></div>
+            <div class="row"><span class="label" data-i18n="AgentOffice.Sched.Interval">Lịch quét</span><span class="mono" id="s-interval">—</span></div>
+            <div class="row"><span class="label" data-i18n="AgentOffice.Sched.LastRun">Lần quét cuối</span><span class="mono" id="s-last">—</span></div>
+            <div class="label" data-i18n="AgentOffice.Sched.Channels">Kênh</div>
+            <ul class="members" id="s-channels"></ul>
+            <div class="muted small" id="s-note"></div>
+          </div>
+          <div class="contents" id="d-agent-cards">
+          <div class="card">
+            <div class="label" data-i18n="AgentOffice.Detail.CurrentTask">Tác vụ hiện tại</div>
+            <div id="d-task"></div>
+            <div class="muted small" id="d-activity"></div>
+          </div>
+          <div class="card">
+            <div class="row"><span class="label" data-i18n="AgentOffice.Detail.Context">Ngữ cảnh đã dùng</span><span class="mono" id="d-ctx">—</span></div>
+            <div class="bar"><i id="d-ctx-bar"></i></div>
+          </div>
+          <div class="card" id="d-wf-card" hidden>
+            <div class="label" data-i18n="AgentOffice.Detail.Workflow">Workflow</div>
+            <div class="wf-list" id="d-wf"></div>
+          </div>
+          <div class="card" id="d-cost-card">
+            <div class="row"><span class="label" data-i18n="AgentOffice.Detail.SessionCost">Chi phí phiên (ccusage)</span><span class="mono cost" id="d-cost">—</span></div>
+            <div class="muted small" id="d-cost-note"></div>
+          </div>
+          <div class="card">
+            <div class="label" data-i18n="AgentOffice.Detail.Tree">Cây điều phối</div>
+            <div class="tree" id="d-tree"></div>
+          </div>
+          <div class="card reply-card" id="d-reply-card" hidden>
+            <div class="row"><span class="label" data-i18n="AgentOffice.Detail.Reply">Phản hồi điều phối</span><span class="badge-new" id="d-reply-new" hidden data-i18n="AgentOffice.Detail.NewReply">Có tin mới</span></div>
+            <div class="reply-text" id="d-reply"></div>
+            <button class="btn primary" id="chat-open" type="button" data-i18n="AgentOffice.Detail.OpenChat">💬 Mở chat với điều phối</button>
+          </div>
+          </div>
+        </section>
+        <section class="tab" id="tab-log" hidden>
+          <div class="log-tools">
+            <div class="pills" id="log-filter" role="group" aria-label="Lọc log" data-i18n-aria-label="AgentOffice.Log.FilterLabel">
+              <button type="button" data-filter="all" class="active" data-i18n="AgentOffice.Common.All">Tất cả</button>
+              <button type="button" data-filter="shell" data-i18n="AgentOffice.Log.Shell">Shell</button>
+              <button type="button" data-filter="thinking" data-i18n="AgentOffice.Agent.Action.Thinking">Suy nghĩ</button>
+            </div>
+            <span class="live-badge" id="log-live">● Live</span>
+          </div>
+          <ol class="log terminal" id="d-log"></ol>
+          <form class="send-row" id="log-form">
+            <input id="log-input" type="text" maxlength="4000" placeholder="Gửi lệnh hoặc ghi chú..." aria-label="Gửi lệnh tới agent" data-i18n-placeholder="AgentOffice.Log.InputPlaceholder" data-i18n-aria-label="AgentOffice.Log.InputLabel" autocomplete="off">
+            <button class="icon-btn send" id="log-send" type="submit" aria-label="Gửi lệnh" title="Gửi" data-i18n-aria-label="AgentOffice.Log.Send" data-i18n-title="AgentOffice.Common.Send">➤</button>
+          </form>
+          <div class="muted small" id="log-note"></div>
+        </section>
+        <section class="tab" id="tab-room" hidden>
+          <div class="card" id="r-where-card">
+            <div class="label" data-i18n="AgentOffice.RoomTab.Where">Vị trí hiện tại</div>
+            <div class="where" id="r-where">—</div>
+          </div>
+          <div class="card">
+            <div class="row"><span class="label" id="r-name"></span><span class="mono" id="r-count"></span></div>
+            <ul class="members" id="r-members"></ul>
+          </div>
+          <div class="card" id="move-card">
+            <label class="label" for="move-target" id="move-label" data-i18n="AgentOffice.RoomTab.MoveLabel">Chuyển điều phối sang phòng</label>
+            <select id="move-target"></select>
+            <button class="btn primary" id="move-confirm" type="button" data-i18n="AgentOffice.RoomTab.MoveConfirm">Xác nhận chuyển phòng</button>
+            <div class="muted small" id="move-note" data-i18n="AgentOffice.RoomTab.MoveNote">Subagent đi theo điều phối. Phòng đã có người thì hai bên đổi chỗ.</div>
+          </div>
+        </section>
+        <div class="actions" id="session-actions">
+          <button class="btn" id="stop-btn" type="button" title="Dừng mềm: phiên dừng ở lần gọi tool kế tiếp" data-i18n-title="AgentOffice.Actions.StopTitle" data-i18n="AgentOffice.Actions.Stop">⏸ Dừng</button>
+          <button class="btn danger" id="kill-btn" type="button" title="Đóng hẳn tiến trình claude của phiên" data-i18n-title="AgentOffice.Actions.KillTitle" data-i18n="AgentOffice.Actions.Kill">✕ Đóng phiên</button>
+          <button class="btn primary" id="move-open" type="button" data-i18n="AgentOffice.Actions.Move">Chuyển</button>
+        </div>
+        <div class="muted small center-text" id="action-note"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <form method="dialog" id="new-form">
+      <h2 id="new-title" data-i18n="AgentOffice.NewSession.Title">Mở phiên Claude mới</h2>
+      <label class="label" for="new-mode" data-i18n="AgentOffice.NewSession.Mode">Kiểu</label>
+      <select id="new-mode">
+        <option value="new" data-i18n="AgentOffice.NewSession.ModeNew">Phiên mới trong thư mục</option>
+        <option value="resume" data-i18n="AgentOffice.NewSession.ModeResume">Tiếp tục phiên cũ (--resume)</option>
+      </select>
+      <div id="new-dir-wrap">
+        <label class="label" for="new-dir" data-i18n="AgentOffice.NewSession.Dir">Thư mục</label>
+        <select id="new-dir"></select>
+      </div>
+      <div id="new-resume-wrap" hidden>
+        <label class="label" for="new-resume" data-i18n="AgentOffice.NewSession.Session">Phiên</label>
+        <select id="new-resume"></select>
+        <button class="btn link-btn" id="new-chat" type="button" data-i18n="AgentOffice.NewSession.ViewChat">💬 Xem chat của phiên này</button>
+      </div>
+      <label class="label" for="new-prompt" data-i18n="AgentOffice.NewSession.Prompt">Lời nhắn đầu tiên (tuỳ chọn)</label>
+      <textarea id="new-prompt" rows="4" maxlength="4000" placeholder="Để trống để mở phiên trống" data-i18n-placeholder="AgentOffice.NewSession.PromptPlaceholder"></textarea>
+      <div class="muted small" id="new-note" data-i18n="AgentOffice.NewSession.Note">Phiên mở trong cửa sổ Windows Terminal mới.</div>
+      <div class="actions">
+        <button class="btn" value="cancel" formnovalidate data-i18n="AgentOffice.NewSession.Cancel">Huỷ</button>
+        <button class="btn primary" id="new-submit" value="ok" data-i18n="AgentOffice.NewSession.Open">Mở</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="chat-dialog" aria-labelledby="chat-title">
+    <div class="chat-head">
+      <div class="avatar"><img id="chat-avatar" alt="Điều phối" data-i18n-alt="AgentOffice.Chat.Avatar"></div>
+      <div class="chat-head-text">
+        <h3 id="chat-title"></h3>
+        <p class="mono" id="chat-sub"></p>
+      </div>
+      <button class="icon-btn" id="chat-close" type="button" aria-label="Đóng hộp thoại chat" data-i18n-aria-label="AgentOffice.Chat.Close">✕</button>
+    </div>
+    <div class="chat-messages" id="chat-messages"></div>
+    <div class="chat-quick">
+      <span class="mono" data-i18n="AgentOffice.Chat.Quick">Gợi ý:</span>
+      <button type="button" data-quick="Đồng ý, triển khai bước tiếp theo đi." data-i18n-quick="AgentOffice.Chat.Quick1Text" data-i18n="AgentOffice.Chat.Quick1">Đồng ý, tiếp tục</button>
+      <button type="button" data-quick="Tạm dừng lại và gửi mình diff chi tiết." data-i18n-quick="AgentOffice.Chat.Quick2Text" data-i18n="AgentOffice.Chat.Quick2">Gửi diff chi tiết</button>
+      <button type="button" data-quick="Tạo công việc mới cho phần này nhé." data-i18n-quick="AgentOffice.Chat.Quick3Text" data-i18n="AgentOffice.Chat.Quick3">Tạo task mới</button>
+    </div>
+    <form class="chat-form" id="chat-form">
+      <input id="chat-input" type="text" maxlength="4000" placeholder="Nhắn trực tiếp với điều phối..." aria-label="Tin nhắn cho điều phối" data-i18n-placeholder="AgentOffice.Chat.InputPlaceholder" data-i18n-aria-label="AgentOffice.Chat.InputLabel" autocomplete="off">
+      <button class="btn primary" id="chat-send" type="submit" data-i18n="AgentOffice.Chat.Send">➤ Gửi</button>
+    </form>
+    <div class="muted small chat-note" id="chat-note"></div>
+  </dialog>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

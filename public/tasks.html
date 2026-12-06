@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Tasks.DocTitle.Board">Bảng công việc · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/tasks.css">
+</head>
+<body class="tb-body">
+<header class="topbar tb-top">
+  <a class="icon-btn tb-back" id="tb-back" href="/tasks.html" title="Quay lại bảng công việc" aria-label="Quay lại bảng công việc" data-i18n-title="AgentOffice.Tasks.Back" data-i18n-aria-label="AgentOffice.Tasks.Back" hidden>←</a>
+  <div class="brand">
+    <div class="logo" aria-hidden="true">✦</div>
+    <div>
+      <div class="title">AgentOffice</div>
+      <div class="subtitle" id="tb-subtitle" data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</div>
+    </div>
+  </div>
+  <nav class="tb-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+    <a class="tb-view" href="/">▦ <span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+    <a class="tb-view active" href="/tasks.html" aria-current="page">☑ <span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+    <a class="tb-view" href="/sources.html">⇄ <span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+  </nav>
+  <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
+  <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
+  <button class="btn" id="tb-sync" type="button" title="Quét các nguồn đã kết nối ngay bây giờ" data-i18n-title="AgentOffice.Tasks.SyncNowTitle" data-i18n="AgentOffice.Tasks.SyncNow">↻ Đồng bộ ngay</button>
+  <button class="btn primary" id="tb-new" type="button" data-i18n="AgentOffice.Tasks.New">＋ Tạo công việc</button>
+</header>
+<div class="tb-toast" id="tb-toast" role="status" aria-live="polite" hidden></div>
+
+<!-- Board view (Bảng công việc) -->
+<main class="tb-main" id="tb-board">
+  <section class="tb-card tb-intake" aria-label="Trạng thái phòng thông tin" data-i18n-aria-label="AgentOffice.Tasks.Intake.Label">
+    <div class="tb-intake-who">
+      <div class="tb-intake-avatar"><img src="/assets/characters/robot/cheer0.png" alt="" onerror="this.remove()"></div>
+      <div>
+        <div class="tb-intake-title"><span data-i18n="AgentOffice.Tasks.Intake.Title">intake-scheduler · Phòng thông tin</span><span class="tb-badge" id="tb-intake-sched" hidden></span></div>
+        <p class="muted small" id="tb-intake-text" data-i18n="AgentOffice.Tasks.Intake.None">Chưa kết nối nguồn. Công việc tạo thủ công vẫn dùng được bình thường.</p>
+      </div>
+    </div>
+    <div class="tb-intake-chips" id="tb-intake-chips"></div>
+  </section>
+
+  <section class="tb-kpis" aria-label="Tổng quan công việc" data-i18n-aria-label="AgentOffice.Tasks.Kpi.Label">
+    <article class="tb-card tb-kpi"><span class="label" data-i18n="AgentOffice.Tasks.Kpi.Queued">Chờ phân công</span><div><b id="k-queued">0</b><span class="mono orange" id="k-queued-sub" data-i18n="AgentOffice.Tasks.Kpi.NeedRoomDefault">Cần giao phòng</span></div></article>
+    <article class="tb-card tb-kpi"><span class="label" data-i18n="AgentOffice.Tasks.Kpi.Running">Đang thực hiện</span><div><b id="k-running">0</b><span class="mono blue" id="k-running-sub">—</span></div></article>
+    <article class="tb-card tb-kpi"><span class="label" data-i18n="AgentOffice.Tasks.Kpi.Sources">Từ Jira &amp; GitLab</span><div><b id="k-sources">0</b><span class="mono violet" id="k-sources-sub" data-i18n="AgentOffice.Tasks.Kpi.AutoSync">Đồng bộ tự động</span></div></article>
+    <article class="tb-card tb-kpi"><span class="label" data-i18n="AgentOffice.Tasks.Kpi.DoneToday">Hoàn thành hôm nay</span><div><b id="k-done">0</b><span class="mono green" id="k-done-sub">—</span></div></article>
+  </section>
+
+  <section class="tb-card tb-panel" aria-label="Danh sách công việc" data-i18n-aria-label="AgentOffice.Tasks.List.Label">
+    <div class="tb-panel-head">
+      <div class="tb-pills" id="tb-filters" role="group" aria-label="Lọc theo nguồn thông tin" data-i18n-aria-label="AgentOffice.Tasks.List.FilterLabel"></div>
+      <span class="mono muted" id="tb-updated" data-i18n="AgentOffice.Tasks.UpdatedNever">Cập nhật: —</span>
+    </div>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th data-i18n="AgentOffice.Tasks.List.Source">Nguồn</th><th data-i18n="AgentOffice.Tasks.List.Task">Công việc / Task</th><th data-i18n="AgentOffice.Tasks.List.Room">Phòng &amp; Agent</th><th data-i18n="AgentOffice.Tasks.List.Priority">Ưu tiên</th><th data-i18n="AgentOffice.Tasks.List.Status">Trạng thái</th><th data-i18n="AgentOffice.Tasks.List.ReceivedAt">Nhận lúc</th><th class="right" data-i18n="AgentOffice.Tasks.List.Actions">Thao tác</th></tr>
+        </thead>
+        <tbody id="tb-rows"></tbody>
+      </table>
+      <div class="tb-empty" id="tb-empty" hidden></div>
+    </div>
+  </section>
+</main>
+
+<!-- Task detail view (Chi tiết công việc) -->
+<main class="tb-main" id="tb-detail" hidden>
+  <div class="tb-empty" id="d-missing" hidden></div>
+  <div id="d-body" hidden>
+    <section class="tb-card tb-head" aria-label="Thông tin tổng quan công việc" data-i18n-aria-label="AgentOffice.Tasks.Detail.Label">
+      <div class="tb-head-main">
+        <div class="tb-head-tags">
+          <span class="tb-badge mono" id="d-id"></span>
+          <span class="tb-status" id="d-status"></span>
+          <span class="tb-badge mono" id="d-source"></span>
+          <span class="tb-badge" id="d-priority"></span>
+        </div>
+        <h1 class="tb-h1" id="d-title"></h1>
+        <p class="muted small" id="d-sub"></p>
+        <p class="tb-desc" id="d-desc" hidden></p>
+      </div>
+      <div class="tb-head-side">
+        <div class="tb-session">
+          <span class="label" data-i18n="AgentOffice.Tasks.Detail.Session">Session thực thi</span>
+          <div class="tb-session-view" id="d-sname-view">
+            <span class="mono" id="d-sname"></span>
+            <button class="icon-btn" id="d-sname-edit" type="button" aria-label="Đổi tên session" title="Đổi tên session" data-i18n-aria-label="AgentOffice.Detail.Rename" data-i18n-title="AgentOffice.Detail.Rename">✎</button>
+          </div>
+          <form class="tb-session-edit" id="d-sname-form" hidden>
+            <input type="text" id="d-sname-input" maxlength="80" aria-label="Tên session" placeholder="vd: audit-perf-fix" data-i18n-aria-label="AgentOffice.Tasks.Detail.SessionName" data-i18n-placeholder="AgentOffice.Tasks.Detail.SessionPlaceholder">
+            <button class="btn primary" type="submit" data-i18n="AgentOffice.Common.Save">Lưu</button>
+          </form>
+        </div>
+        <div class="tb-head-actions">
+          <button class="btn" id="d-edit" type="button" data-i18n="AgentOffice.Tasks.Detail.Edit">✎ Sửa</button>
+          <button class="btn" id="d-done" type="button" data-i18n="AgentOffice.Tasks.Detail.Done">✓ Hoàn thành</button>
+          <button class="btn danger" id="d-delete" type="button" data-i18n="AgentOffice.Tasks.Detail.Delete">✕ Xoá</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="tb-cols">
+      <div class="tb-col">
+        <section class="tb-card" aria-label="Prompt cho Agent" data-i18n-aria-label="AgentOffice.Tasks.Detail.PromptLabel">
+          <div class="tb-card-head">
+            <span class="tb-card-title" data-i18n="AgentOffice.Tasks.Detail.PromptTitle">▤ Prompt cho Agent</span>
+            <button class="btn" id="d-copy" type="button" data-i18n="AgentOffice.Tasks.Detail.Copy">⧉ Sao chép prompt</button>
+          </div>
+          <pre class="tb-prompt" id="d-prompt"></pre>
+          <div class="tb-card-foot muted small">
+            <span id="d-attach"></span>
+            <span class="mono" id="d-tokens"></span>
+          </div>
+        </section>
+
+        <section class="tb-card" id="d-log-card" aria-label="Log chạy công việc" data-i18n-aria-label="AgentOffice.Tasks.Detail.LogLabel">
+          <div class="tb-card-head">
+            <span class="tb-card-title"><span data-i18n="AgentOffice.Tasks.Detail.LogTitle">▶ Log chạy</span> <span class="tb-status small" id="d-run-state"></span></span>
+            <div class="tb-pills" id="d-log-filters" role="group" aria-label="Lọc loại log" data-i18n-aria-label="AgentOffice.Tasks.Detail.LogFilterLabel">
+              <button type="button" class="tb-pill active" data-kind="all" data-i18n="AgentOffice.Common.All">Tất cả</button>
+              <button type="button" class="tb-pill" data-kind="system" data-i18n="AgentOffice.Tasks.Detail.LogSystem">Hệ thống</button>
+              <button type="button" class="tb-pill" data-kind="shell" data-i18n="AgentOffice.Log.Shell">Shell</button>
+              <button type="button" class="tb-pill" data-kind="thinking" data-i18n="AgentOffice.Agent.Action.Thinking">Suy nghĩ</button>
+            </div>
+          </div>
+          <ol class="tb-log" id="d-log" aria-live="off"></ol>
+        </section>
+      </div>
+
+      <aside class="tb-col tb-aside">
+        <section class="tb-card" aria-label="Điều phối phòng và Agent" data-i18n-aria-label="AgentOffice.Tasks.Dispatch.Label">
+          <div class="tb-card-head">
+            <span class="tb-card-title" data-i18n="AgentOffice.Tasks.Dispatch.Title">➤ Điều phối phòng &amp; Agent</span>
+            <span class="tb-status small" id="d-assign-state"></span>
+          </div>
+          <p class="muted small" data-i18n="AgentOffice.Tasks.Dispatch.Help">Chọn phòng và thư mục. "Điều phối &amp; chạy" mở một phiên claude mới với prompt của công việc; phiên vào đúng phòng và tự gắn với công việc này.</p>
+          <label class="label" for="d-room" data-i18n="AgentOffice.Tasks.Dispatch.Room">Phòng thực hiện</label>
+          <select id="d-room"></select>
+          <label class="label" for="d-dir" data-i18n="AgentOffice.Tasks.Dispatch.Dir">Thư mục làm việc</label>
+          <select id="d-dir"></select>
+          <div class="tb-agent-preview" id="d-room-preview"></div>
+          <div class="tb-feedback" id="d-feedback" role="status" hidden></div>
+          <div class="tb-dispatch-actions">
+            <button class="btn primary" id="d-dispatch" type="button" data-i18n="AgentOffice.Tasks.Dispatch.Run">▶ Điều phối &amp; chạy</button>
+            <button class="btn" id="d-assign" type="button" data-i18n="AgentOffice.Tasks.Dispatch.AssignOnly">⚑ Chỉ gán phòng (chưa chạy)</button>
+          </div>
+        </section>
+
+        <section class="tb-card" aria-label="Thông tin nguồn" data-i18n-aria-label="AgentOffice.Tasks.Meta.Label">
+          <span class="tb-card-title" data-i18n="AgentOffice.Tasks.Meta.Label">Thông tin nguồn</span>
+          <dl class="tb-meta" id="d-meta"></dl>
+        </section>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<!-- Create / edit task modal (Tạo công việc mới) -->
+<dialog id="tb-dialog" aria-labelledby="f-title-h">
+  <form id="tb-form" method="dialog" novalidate>
+    <div class="tb-modal-head">
+      <div class="tb-modal-icon" aria-hidden="true">＋</div>
+      <div>
+        <h2 id="f-title-h" data-i18n="AgentOffice.Tasks.Form.NewTitle">Tạo công việc mới</h2>
+        <p class="muted small" id="f-sub" data-i18n="AgentOffice.Tasks.Form.NewSub">Đưa công việc vào hàng đợi để điều phối và gán agent sau.</p>
+      </div>
+      <button class="icon-btn" type="button" id="f-close" aria-label="Đóng" data-i18n-aria-label="AgentOffice.Common.Close">✕</button>
+    </div>
+    <div class="tb-modal-body">
+      <label class="label" for="f-title"><span data-i18n="AgentOffice.Tasks.Form.TitleLabel">Tên công việc / Task</span> <span class="req">*</span></label>
+      <input type="text" id="f-title" maxlength="200" required placeholder="vd: Kiểm tra hiệu năng API /api/admin/audit-logs" data-i18n-placeholder="AgentOffice.Tasks.Form.TitlePlaceholder">
+      <label class="label" for="f-desc" data-i18n="AgentOffice.Tasks.Form.Description">Mô tả công việc</label>
+      <textarea id="f-desc" rows="3" maxlength="4000"></textarea>
+      <div class="tb-prompt-label">
+        <label class="label" for="f-prompt" data-i18n="AgentOffice.Tasks.Form.Prompt">⌨ Prompt cho Agent</label>
+        <span class="mono muted" data-i18n="AgentOffice.Tasks.Form.PromptHint">Markdown / Chỉ thị thực thi</span>
+      </div>
+      <textarea id="f-prompt" class="mono-area" rows="6" maxlength="8000" placeholder="Nhập prompt hướng dẫn chi tiết cho agent thực thi... (để trống thì dùng tên + mô tả)" data-i18n-placeholder="AgentOffice.Tasks.Form.PromptPlaceholder"></textarea>
+      <div class="tb-grid3">
+        <div>
+          <label class="label" for="f-source" data-i18n="AgentOffice.Tasks.Form.Source">Nguồn tạo</label>
+          <select id="f-source">
+            <option value="manual" selected data-i18n="AgentOffice.Tasks.Form.SourceManual">Tạo thủ công</option>
+            <option value="jira" disabled data-i18n="AgentOffice.Tasks.Form.SourceJira">Liên kết Jira (qua Kết nối nguồn)</option>
+            <option value="gitlab" disabled data-i18n="AgentOffice.Tasks.Form.SourceGitlab">Liên kết GitLab (qua Kết nối nguồn)</option>
+            <option value="gchat" disabled data-i18n="AgentOffice.Tasks.Form.SourceGchat">Từ Google Chat (qua Kết nối nguồn)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="f-priority" data-i18n="AgentOffice.Tasks.Form.Priority">Mức ưu tiên</label>
+          <select id="f-priority">
+            <option value="high" data-i18n="AgentOffice.Tasks.Form.PriorityHigh">Cao (Xử lý ngay)</option>
+            <option value="medium" selected data-i18n="AgentOffice.Tasks.Priority.Medium">Trung bình</option>
+            <option value="low" data-i18n="AgentOffice.Tasks.Priority.Low">Thấp</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="f-session" data-i18n="AgentOffice.Tasks.Form.SessionName">Tên Session</label>
+          <input type="text" id="f-session" maxlength="80" placeholder="vd: audit-perf-fix" data-i18n-placeholder="AgentOffice.Tasks.Detail.SessionPlaceholder">
+        </div>
+      </div>
+      <div class="tb-feedback error" id="f-error" role="alert" hidden></div>
+    </div>
+    <div class="tb-modal-foot">
+      <button class="btn" type="button" id="f-cancel" data-i18n="AgentOffice.Common.Cancel">Hủy</button>
+      <button class="btn primary" type="submit" id="f-submit" data-i18n="AgentOffice.Tasks.Form.Create">Tạo công việc</button>
+    </div>
+  </form>
+</dialog>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/tasks.js"></script>
+</body>
+</html>

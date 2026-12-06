@@ -1,0 +1,1 @@
+- [Shared data dir hazard](project_shared-data-dir.md) — test servers share data/ with live 4317; check before starting, never blind-restore

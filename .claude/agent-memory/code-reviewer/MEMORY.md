@@ -1,0 +1,1 @@
+- [AgentOffice threat model](project_agentoffice-threat-model.md) — single-user machine, signed hook channel, chat inbox/socket into open sessions, claude.cmd resolution, what to flag

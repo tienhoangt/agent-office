@@ -1,0 +1,63 @@
+# Red Team: Phase 7 (link tasks to existing sessions), Assumption Destroyer / Flow Tracer
+
+Plan: `plans/261206-0436-office-feature-expansion/phase-07-link-tasks-to-existing-sessions.md`
+Traced flow: link -> check() -> intake re-sync -> done/unlink -> restart/rollback, against current `lib/tasks.js`, `lib/sources.js`, `server.js`.
+
+## Finding 1: Re-sync from Jira/Chat/webhook never reaches `createTask`, so Step 4 is dead code
+- **Severity:** Critical
+- **Location:** Context bullet 1 ("createTask bỏ qua cập nhật..."), Step 4 "Đồng bộ sau", Verification bullet 5 and the 4394 demo ("đồng bộ lại cùng externalId với tiêu đề mới")
+- **Flaw:** The plan treats `createTask`'s `running/done` guard (`lib/tasks.js:220`) as the only thing blocking a later sync. The intake layer blocks it earlier: `pushTask` returns before calling `createTask` when the channel's seen-list already holds the `externalId`.
+- **Failure scenario:** Jira issue ABC-123 gets ingested and marked seen. The user links the task, then edits the issue title in Jira. On the next poll, `pushTask` sees `ABC-123` in `seenSet('jira')` and returns `false`, so `createTask` never runs. No SYNC event fires and the title stays old. The webhook demo in Verification answers `202 {duplicate:true}` and nothing changes. The unit test passes only because it calls `createTask` directly, which makes it a phantom test.
+- **Evidence:** `lib/sources.js:414` `if (seenSet(channel).includes(item.externalId)) return false;` runs before `lib/sources.js:416` `store.createTask(...)`. `markSeen` at `lib/sources.js:381-387` keeps up to `MAX_SEEN` ids. The webhook path uses the same `pushTask` (`lib/sources.js:1007`).
+- **Suggested fix:** Add a step to change `pushTask`. Seen ids should suppress only the "new task" counter and log. `createTask` should still be called, or the seen-list should store a content hash (`externalId` + hash of title/description) so changed items pass through. Add a test that drives a second `pushTask` with a changed title and asserts a SYNC event.
+
+## Finding 2: `check()` unlinks every linked task within 5 s ("Mất liên kết") because `sessionId` stays null
+- **Severity:** Critical
+- **Location:** Step 1 ("`task.sessionId` giữ cho luồng dispatch cũ"), Step 2 (status `running`; "check() tự ghi sự kiện SESSION như luồng hiện có"), Files ("check()" listed with no step describing the change)
+- **Flaw:** Linking sets `status: 'running'` and stores the session in `link.sessionKey`, not in `sessionId`. The current `check()` treats every `running` task with no `sessionId` and no pending dispatch as a lost dispatch and resets it.
+- **Failure scenario:** The user links TASK-7 to a present session. In the next `check()` tick (`CHECK_MS = 5000`), the branch `!task.sessionId && !hasPending` runs. The task goes to `assigned` with WARN "Mất liên kết với lần điều phối trước". The chip stays (link is not cleared) but the status says otherwise. The SESSION/IDLE watch code at 339-365 is never reached for linked tasks, so the Verification bullet "khi phiên quay lại thì có sự kiện SESSION" fails.
+- **Evidence:** `lib/tasks.js:328-338` (`if (!task.sessionId) { if (!hasPending(task.id)) { d.status = 'assigned'; ... WARN ...} continue; }`), `lib/tasks.js:19` `CHECK_MS = 5000`.
+- **Suggested fix:** Spell out the `check()` change. The test must be "has a binding", meaning `task.sessionId || task.link`, not just `task.sessionId`. Linked tasks go through the watch path using `coordinatorOf`. Add a test that runs `check()` after linking and asserts the status is still `running` and no WARN was written.
+
+## Finding 3: Sending `coordinatorOf` through `link.sessionKey` makes existing actions move and rename the linked session, which breaks the "track-only" owner decision
+- **Severity:** Critical
+- **Location:** Step 1 ("`coordinatorOf` đọc `link.sessionKey` trước"), Step 2 ("Không gọi openSession, renameSession hay moveCoordinator"), Risk ("việc gắn không có tác dụng phụ nào lên phiên")
+- **Flaw:** The plan only bans side effects inside `/tasks/link`. Other actions call `coordinatorOf(task)` and then change the session it returns. Once `coordinatorOf` resolves the linked session, those actions change a session that the task only tracks.
+- **Failure scenario:** (a) The user clicks "Giao phòng" P3 on a linked task. `/tasks/assign` gets `c = coordinatorOf(task)` (the linked session) and calls `ctx.moveCoordinator(c, 'dept2')`. Someone else's session gets moved to P3. (b) The user edits "tên session" on a linked task. `/tasks/update` calls `ctx.renameSession(c.sessionId, renameTo)` and renames the tracked session. The verification spy only covers `/tasks/link`, so it misses both.
+- **Evidence:** `lib/tasks.js:473-477` (assign -> `moveCoordinator`), `lib/tasks.js:456-460` (update -> `renameSession`), `lib/tasks.js:97-99` (`coordinatorOf`). The owner decision is stated in plan Goal line 14.
+- **Suggested fix:** Keep two resolvers. `coordinatorOf` (owned, from dispatch `sessionId` only) is used by assign, update and dispatch. `trackedSessionOf` (link) is used only by `check`, `runLog` and `sessionInfo`. Extend the spy test to cover `/tasks/assign` and `/tasks/update` on a linked task.
+
+## Finding 4: Dispatch and link are mutually exclusive only in the UI; the server lets both bindings coexist
+- **Severity:** High
+- **Location:** Step 2 (only `hasPending` blocks linking), Step 7 ("Nút Điều phối bị tắt khi task đang gắn")
+- **Flaw:** (a) `/tasks/link` does not reject a task whose `sessionId` is already bound to a live dispatched session. (b) `/tasks/dispatch` rejects only when `coordinatorOf(task)` is present. If the linked session has left, `coordinatorOf` returns null, so the dispatch goes through. A disabled button does not stop a direct POST (any page-token holder, a stale tab, or a double click before the re-render).
+- **Failure scenario:** The task is linked to a session that has left. A stale tab posts `/tasks/dispatch`, which opens a new Claude session with the prompt. That breaks "không gửi prompt" for a task the user believes is track-only. `bind()` then sets `sessionId`, but `coordinatorOf` prefers `link.sessionKey`. The board, run log and check() keep following the absent linked session while the real dispatched session works without being watched. In the reverse order (dispatch-bound, then link), the dispatched session gets orphaned the same way.
+- **Evidence:** `lib/tasks.js:495-496` (dispatch guards), `lib/tasks.js:272` (`bind` drops only if `task.sessionId` already set; it ignores `link`), `lib/tasks.js:101` (`hasPending`).
+- **Suggested fix:** On the server, `/tasks/dispatch` must throw if `task.link` is set. `/tasks/link` must throw if `task.sessionId` is set and `coordinatorOf` returns a live session, or link must explicitly clear `sessionId`. `bind()` must drop the pending dispatch when `task.link` exists. Test both orders.
+
+## Finding 5: The run log cannot show pre-link work; `sessionStartedAt` has no source, and the RAM log holds only 300 lines across all agents
+- **Severity:** High
+- **Location:** Step 5 "Nhật ký chạy", Verification bullet "runLog có các dòng từ trước receivedAt", Files (`link.sessionStartedAt`)
+- **Flaw:** (a) For present sessions, `runLog` reads `ctx.getLog()`, a single 300-entry ring shared by every agent. Work done "trước khi task đến" has usually been evicted already. History is read only for sessions that have left. (b) The plan never says where `sessionStartedAt` comes from. Present agents have `joinedAt`. History records only `session-left`. Only the phase-4 index has `startedAt`, and phase 4 is optional ("nếu đã có"). (c) Reading history for every `/tasks/get` has no file cap. Phase 2's timeline caps a read at 7 files, but a link to a session from 30 days ago would need up to 30 JSONL scans on every detail refresh.
+- **Failure scenario:** A session ran for 2 hours with heavy tool use, and the Jira task syncs later. The RAM log has already rotated past those 2 hours because of other agents, so the run log shows only the LINK event and new lines. The "nhật ký có cả phần trước khi gắn" check fails in the 4394 demo once more than 300 log lines exist. If phase 4 is absent, `sessionStartedAt` is undefined, so the filter falls back to `|| 0` (all of RAM) or crashes, depending on the implementation.
+- **Evidence:** `server.js:33` `MAX_LOG = 300`, `server.js:696-698` (truncation), `lib/tasks.js:396-397` (filter on `getLog()`), `phase-04...md:33` (only source of `startedAt`), `phase-02...md` step 4 (7-file cap) and step 7 (only `session-left` records).
+- **Suggested fix:** Always read pre-link lines from phase-2 history, bounded by the session's key and a 7-file / 250-line cap, and merge them with RAM. Define `sessionStartedAt` as follows: the present agent's `joinedAt`, else the index's `startedAt`, else the first history record of that key, else `linkedAt`. Cache the history slice per `(taskId, rev)`.
+
+## Finding 6: The unlink/done state machine is underspecified and contradicts its own test
+- **Severity:** Medium
+- **Location:** Step 3 (unlink -> `assigned`/`new`), Step 4 ("Task done vẫn giữ nguyên"), Verification "bỏ gắn trả trạng thái về đúng như cũ"
+- **Flaw:** Unlink always forces `assigned`/`new`, but the test expects "đúng như cũ", and no prior status is stored. Several cases are undefined. Can a `done` or `failed` task be linked? If yes, it silently reopens to `running` and clears nothing. Does `/tasks/done` keep `link`? Unlinking a done task would reopen it to `assigned`. `/tasks/delete` of a linked task leaves nothing pending, which is fine. But `watch` entries for linked tasks are never set at link time, so the first check emits the "Phiên đang có mặt" SESSION event right after the LINK event, which is noise.
+- **Failure scenario:** The user marks a linked task Hoàn thành, then clicks "Bỏ gắn" to tidy up. The task goes back to `assigned`, `counts().queued` grows, and the finished work reappears in the queue. A task linked while `done` jumps back to `running` with `doneAt` still set, and the dashboard then counts it in both running and doneToday-by-doneAt logic paths.
+- **Evidence:** `lib/tasks.js:524-534` (`/tasks/done` does not touch other fields), `lib/tasks.js:553-565` (`counts`), `lib/tasks.js:339-349` (watch defaults to `present:false`, so the first tick emits SESSION).
+- **Suggested fix:** Add an explicit table. Link is allowed from `new`/`assigned`/`running` without `sessionId`, and is refused for `done` unless reopened. Unlink of a `done` task keeps `done` and only clears `link`. Link seeds `watch` the way `bind()` does at `lib/tasks.js:291`. Fix the test wording to match.
+
+## Finding 7: The rollback claim is wrong; an older server corrupts linked tasks and permanently drops the link
+- **Severity:** Medium
+- **Location:** Risk / Rollback ("Các task có link được normalizeTask coi như không gắn")
+- **Flaw:** The old `normalizeTask` does drop `link`, but it keeps `status: 'running'` with `sessionId: null`. The old `check()` then rewrites every such task to `assigned` with a misleading "Mất liên kết với lần điều phối trước" WARN and persists the result. Any save writes the file without `link`, so rolling forward again cannot restore the links. The same whitelist exists in the new code: if the implementer forgets to add `link` to `normalizeTask` (`lib/tasks.js:111-130` builds the object field by field), links disappear on the first restart.
+- **Failure scenario:** Phase 7 is deployed and 20 tasks get linked. A regression forces a rollback, the old server boots, and within 5 s all 20 tasks flip to `assigned` with WARN events and the file is rewritten. After the fix is redeployed, all links are gone, and the SYNC behaviour stops for them.
+- **Evidence:** `lib/tasks.js:111-130` (explicit field whitelist, unknown fields dropped), `lib/tasks.js:330-336` (reset of running tasks without `sessionId`), `lib/tasks.js:165-177` (whole-store rewrite on any save).
+- **Suggested fix:** Before rollback, run a documented step: unlink all tasks, or set linked tasks to `assigned`. Or keep a `data/tasks.json` backup taken before the phase-7 migration. Add a round-trip test: `normalizeTask(JSON.parse(JSON.stringify(linkedTask)))` deep-equals the input `link`, and an invalid `sessionKey` is dropped together with resetting the status.
+
+Status: DONE
+Summary: 7 findings (3 Critical, 2 High, 2 Medium). Step 4 re-sync is blocked by the intake seen-list, the current check() undoes every link within 5 s, and routing coordinatorOf through the link makes assign/update move and rename tracked sessions, which breaks the track-only decision.

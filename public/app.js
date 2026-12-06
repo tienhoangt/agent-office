@@ -1,0 +1,1438 @@
+'use strict';
+
+// =====================================================================
+// Layout (logical map is W x H; capacities match server.js)
+// Top row: hall + information room (intake-scheduler) + break room.
+// Below: 6 departments in a 3 x 2 grid. Each department: bookshelf /
+// whiteboard / server rack, a coordinator desk inside the dashed
+// "Điều phối" box, and 6 subagent desks.
+// Furniture is drawn with the SVG symbols defined in index.html.
+// =====================================================================
+const W = 1060, H = 1056;
+const SPEED = 150;                  // px per second
+const HALL_SEATS = 50, LOUNGE_SEATS = 4, DEPARTMENTS = 6, DEPT_SEATS = 6;
+const ROOM_COLORS = ['#B8CCE4', '#B7DFC7', '#D3BFE0', '#CBD2D6', '#D2C8C4', '#C9D9D3'];
+const HALL_COLOR = '#C4A484', LOUNGE_COLOR = '#E5C9B3', INFO_COLOR = '#CBD5E1';
+
+const HALL = { x: 16, y: 16, w: 520, h: 320 };
+const INFO = { x: 552, y: 16, w: 268, h: 320 };
+const LOUNGE = { x: 836, y: 16, w: 208, h: 320 };
+const DEPT_W = 332, DEPT_H = 336;
+const GAP_TOP = HALL.y + HALL.h + 8; // walkway between the top row and the first department row
+const DEPT_TOP = GAP_TOP + 8;       // first department row
+const GAP_MID = DEPT_TOP + DEPT_H + 8; // walkway between the two department rows
+const DOOR = { x: W - 4, y: GAP_TOP };
+const VERTICAL_GAPS = [356, 704];   // walkways between department columns
+
+// 10 x 5 chairs, spread over the whole hall below its title (48 px apart, rows 50 px apart).
+const hallChair = s => ({ x: HALL.x + 44 + (s % 10) * 48, y: HALL.y + 96 + Math.floor(s / 10) * 50 });
+const SOFAS = [
+  { x: LOUNGE.x + 56, y: LOUNGE.y + 110 }, { x: LOUNGE.x + 152, y: LOUNGE.y + 110 },
+  { x: LOUNGE.x + 56, y: LOUNGE.y + 250 }, { x: LOUNGE.x + 152, y: LOUNGE.y + 250 },
+];
+// Information room: four intake channels and the intake-scheduler desk.
+const SCHED_ID = 'intake-scheduler';
+const CHANNELS = [['hook', 'Hook'], ['jira', 'Jira'], ['gchat', 'GChat'], ['gitlab', 'GitLab']];
+const INFO_DESK = { x: INFO.x + INFO.w / 2, y: INFO.y + 175 };
+
+function deptRect(k) {
+  return { x: 16 + (k % 3) * (DEPT_W + 16), y: DEPT_TOP + Math.floor(k / 3) * (DEPT_H + 16), w: DEPT_W, h: DEPT_H };
+}
+function deptParts(k) {
+  const r = deptRect(k);
+  const cx = r.x + r.w / 2;
+  return {
+    room: r,
+    shelf: { x: cx - 96, y: r.y + 36, w: 44, h: 31 },
+    board: { x: cx - 22, y: r.y + 36, w: 44, h: 31 },
+    rack: { x: cx + 52, y: r.y + 36, w: 40, h: 31 },
+    coordBox: { x: r.x + 12, y: r.y + 80, w: r.w - 24, h: 96 },
+    coordDesk: { x: cx, y: r.y + 124 },
+    desk: s => ({ x: cx + ((s % 3) - 1) * 96, y: r.y + 220 + Math.floor(s / 3) * 66 }),
+    boardSpot: s => ({ x: cx + ((s % 3) - 1) * 26, y: r.y + 80 }),
+  };
+}
+const DEPT = Array.from({ length: DEPARTMENTS }, (_, k) => deptParts(k));
+const deptIndex = room => (room && room.startsWith('dept') ? Number(room.slice(4)) : null);
+const gapFor = room => (deptIndex(room) !== null && deptIndex(room) >= 3 ? GAP_MID : GAP_TOP);
+
+// Where an agent should be: room, point and pose ('desk' | 'hall' | 'sofa' seated, or 'stand').
+function targetOf(a, loungeSeat) {
+  const at = (room, p, pose = 'stand', dx = 0) => ({ room, x: p.x + dx, y: p.y, pose });
+  const k = deptIndex(a.room);
+  if (a.kind === 'claude') {
+    if (loungeSeat !== undefined) return at('lounge', { x: SOFAS[loungeSeat].x, y: SOFAS[loungeSeat].y + 8 }, 'sofa');
+    if (k !== null) {
+      const d = DEPT[k].coordDesk;
+      if (a.status === 'done' && !a.waiting) return at(a.room, { x: d.x, y: d.y + 28 }, 'stand', 48);
+      return at(a.room, { x: d.x, y: d.y + 30 }, 'desk');
+    }
+    return at('hall', hallChair(a.seat), a.status === 'idle' ? 'stand' : 'hall');
+  }
+  if (k !== null) {
+    const D = DEPT[k];
+    const d = D.desk(a.seat);
+    if (a.status !== 'working') return at(a.room, { x: d.x, y: d.y + 26 }, 'stand', 40);
+    // Reads its brief at the whiteboard, then sits at its desk for all tool work.
+    if (a.mode === 'plan') return at(a.room, D.boardSpot(a.seat));
+    return at(a.room, { x: d.x, y: d.y + 28 }, 'desk');
+  }
+  return at('hall', hallChair(a.seat), a.status === 'working' ? 'hall' : 'stand');
+}
+
+// Only four sofa seats: the longest-idle coordinators (with no subagent still working) get them.
+function loungeSeats(agents) {
+  const map = new Map();
+  agents.filter(a => a.kind === 'claude' && a.status === 'idle' && !a.waiting)
+    .sort((x, y) => x.updatedAt - y.updatedAt)
+    .slice(0, LOUNGE_SEATS)
+    .forEach((a, i) => map.set(a.id, i));
+  return map;
+}
+
+// =====================================================================
+// Agent state shown everywhere (chips, sidebar, bubbles, detail panel)
+// =====================================================================
+// Labels come from the resource files (public/locales/*.js, keys AgentOffice.Agent.*).
+function stateOf(a, inLounge) {
+  if (a.error) return { key: 'error', label: t('AgentOffice.Agent.Status.Error'), short: t('AgentOffice.Agent.Status.ErrorShort'), tone: 'red', emote: 'exclamation' };
+  if (a.waiting && a.status !== 'working') {
+    return { key: 'waiting', label: t('AgentOffice.Agent.Status.Waiting', { n: a.waiting }),
+      short: t('AgentOffice.Agent.Status.WaitingShort', { n: a.waiting }), tone: 'orange', emote: 'cloud' };
+  }
+  if (a.status === 'working' && a.tool) {
+    const label = actionLabel(a.tool);
+    // Keyed by the label, so tools that share one (Bash and PowerShell) share one filter chip.
+    return { key: `tool:${label}`, label, short: label, tone: 'green', emote: 'dots' };
+  }
+  if (a.status === 'working') {
+    const label = t('AgentOffice.Agent.Action.Thinking');
+    return { key: 'thinking', label: `${label}…`, short: label, tone: 'blue', emote: a.mode === 'plan' ? 'idea' : 'dots' };
+  }
+  if (a.status === 'done') return { key: 'done', label: t('AgentOffice.Agent.Status.Done'), short: t('AgentOffice.Agent.Status.Done'), tone: 'violet', emote: 'star' };
+  return { key: 'idle', label: t('AgentOffice.Agent.Status.Idle'), short: inLounge ? t('AgentOffice.Agent.Status.Resting') : '', tone: 'gray', emote: inLounge ? 'sleeps' : null };
+}
+const CHIP_KEY = { thinking: 'AgentOffice.Agent.Action.Thinking', waiting: 'AgentOffice.Agent.Status.WaitingChip',
+  done: 'AgentOffice.Agent.Status.Done', idle: 'AgentOffice.Agent.Status.Idle', error: 'AgentOffice.Agent.Status.Error' };
+const chipLabel = key => (CHIP_KEY[key] ? t(CHIP_KEY[key]) : key.replace(/^tool:/, ''));
+function toneOfKey(key) {
+  if (key.startsWith('tool:')) return 'green';
+  return { thinking: 'blue', waiting: 'orange', done: 'violet', idle: 'gray', error: 'red' }[key] || 'gray';
+}
+
+const ownerOf = (agents, k) => agents.find(c => c.kind === 'claude' && c.dept === k);
+// A coordinator of another CLI (agy opened in its own terminal): watched only. Chat, resume, stop
+// and kill drive a claude process, so they are hidden here (the server refuses them too).
+const isOtherCli = a => !!a && a.kind === 'claude' && !!a.provider && a.provider !== 'claude';
+function roomLabel(a, agents, inLounge) {
+  if (inLounge) return t('AgentOffice.Room.Lounge');
+  const k = deptIndex(a.room);
+  if (k === null) return t('AgentOffice.Room.Hall');
+  const owner = ownerOf(agents, k);
+  return `P${k + 1}${owner ? ` · ${owner.name}` : ''}`;
+}
+const roomShort = (a, inLounge) => (inLounge ? t('AgentOffice.Room.Lounge') : deptIndex(a.room) !== null ? `P${deptIndex(a.room) + 1}` : t('AgentOffice.Room.Hall'));
+
+// Short name for the map tag: last word of a subagent type, first 8 letters otherwise.
+function shortName(a) {
+  if (a.external) return a.type; // Gemini CLI / Antigravity CLI call: "gemini" or "agy"
+  if (isOtherCli(a)) return `${a.provider}·${a.name}`.slice(0, 10);
+  const base = a.kind === 'subagent' ? a.name.split(/[-·]/).filter(Boolean).pop() : a.name;
+  return base.length > 8 ? base.slice(0, 8) : base;
+}
+
+const fmtK = n => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
+const fmtUsd = n => `$${n >= 100 ? n.toFixed(0) : n.toFixed(2)}`;
+const fmtTok = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}m` : fmtK(n));
+function fmtDur(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return `${Math.max(0, Math.floor(ms / 1000))}s`;
+  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+}
+// Workflow status line, like Claude Code's: name ▰▰▰▱ 10/11 · 5h33m · ↓ 2.5m tokens
+const wfActive = a => (a.workflows || []).filter(w => !w.finished);
+const wfPct = w => (w.started ? Math.round((w.done / w.started) * 100) : 0);
+function wfStats(w) {
+  const phase = w.phase ? ` · ${w.phase}${w.phaseIndex >= 0 ? ` (${w.phaseIndex + 1}/${w.phaseCount})` : ''}` : '';
+  return `${w.done}/${w.started} · ${fmtDur(w.elapsedMs)} · ↓ ${fmtTok(w.output)} tokens${phase}`;
+}
+
+const pageToken = () => document.querySelector('meta[name="office-token"]')?.content || '';
+// A page served by an older server run carries a token the server no longer accepts: say so in
+// words (no automatic reload, the user may be typing).
+// Server errors come with errorKey/errorArgs when they have a resource text.
+async function readReply(r) {
+  const data = await r.json().catch(() => ({}));
+  if (r.ok) return data;
+  throw new Error(r.status === 403 && data.error === 'bad token' ? t('AgentOffice.Error.StalePage')
+    : data.errorKey ? keyedText(data, 'error') : data.error || r.statusText);
+}
+async function postJson(url, body) {
+  return readReply(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Office-Token': pageToken() }, body: JSON.stringify(body || {}) }));
+}
+// GET that needs the page token (session chat history).
+async function getJson(url) {
+  return readReply(await fetch(url, { headers: { 'X-Office-Token': pageToken() } }));
+}
+const hhmm = ms => new Date(ms).toLocaleTimeString(i18nLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
+
+// Information room data from state.sources (provided by the sources module). Without it every
+// channel shows as off and nothing is counted.
+const CHANNEL_TONE = { ok: 'green', error: 'red', off: 'gray' };
+const CHANNEL_KEY = { ok: 'AgentOffice.Info.ChannelOk', error: 'AgentOffice.Info.ChannelError', off: 'AgentOffice.Info.Off' };
+const channelText = status => t(CHANNEL_KEY[status]);
+function schedInfo() {
+  const s = state.sources;
+  const known = s && s.scheduler && typeof s.scheduler === 'object';
+  const channels = CHANNELS.map(([key, label]) => {
+    const c = known && Array.isArray(s.channels) ? s.channels.find(x => x && x.key === key) : null;
+    const status = c && CHANNEL_TONE[c.status] ? c.status : 'off';
+    const n = c ? Number(c.newCount) : 0;
+    return { key, label: (c && typeof c.label === 'string' && c.label) || label, status, newCount: n > 0 ? Math.floor(n) : 0 };
+  });
+  if (!known) return { connected: false, active: false, label: t('AgentOffice.Info.NotConnected'), tone: 'gray', channels, interval: null, lastRun: null };
+  const st = s.scheduler.status;
+  const lastRun = s.scheduler.lastRun ? new Date(s.scheduler.lastRun) : null;
+  return {
+    connected: true, active: st === 'running' || st === 'idle',
+    label: t(st === 'running' ? 'AgentOffice.Info.Scanning' : st === 'idle' ? 'AgentOffice.Info.OnDuty' : 'AgentOffice.Info.Off'),
+    tone: st === 'running' ? 'blue' : st === 'idle' ? 'green' : 'gray',
+    channels, interval: Number(s.intervalSec) > 0 ? Number(s.intervalSec) : null,
+    lastRun: lastRun && !Number.isNaN(lastRun.getTime()) ? lastRun : null,
+  };
+}
+
+// A coordinator reply is "new" when it is newer than the last time its chat was opened here.
+const SEEN_KEY = 'office.chatSeen';
+let chatSeen = {};
+try { chatSeen = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') || {}; } catch { chatSeen = {}; }
+const isNewReply = c => !!(c && c.reply && c.reply.t > (chatSeen[c.sessionId] || 0));
+function markChatSeen(sessionId) {
+  chatSeen[sessionId] = Date.now();
+  const keys = Object.keys(chatSeen);
+  if (keys.length > 200) keys.sort((x, y) => chatSeen[x] - chatSeen[y]).slice(0, keys.length - 200).forEach(k => delete chatSeen[k]);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(chatSeen)); } catch { /* storage full or disabled: badge only */ }
+}
+
+// Messages reopen a session with claude --resume, so they are refused while anything of it works.
+const isBusy = (c, agents) => c.status === 'working' || agents.some(s => s.parent === c.id && s.status === 'working');
+const busyText = () => t('AgentOffice.Send.Busy');
+// With the inbox (state.inboxEnabled), a busy session is no reason to wait: the message goes in at
+// the next tool call. Without it, the old rule: only a closed or idle session can be reopened.
+const sendBlocked = (c, agents) => !!c && !state.inboxEnabled && isBusy(c, agents);
+function sendHint(c) {
+  if (c && state.inboxEnabled) {
+    return t(c.inboxSocket ? 'AgentOffice.Send.HintSocket' : 'AgentOffice.Send.HintInbox');
+  }
+  return c && c.pid ? t('AgentOffice.Send.HintTerminal', { pid: c.pid }) : t('AgentOffice.Send.HintResume');
+}
+// Where a message sent to an open session is (GET /session/inbox).
+const INBOX_STATUS = {
+  queued: 'AgentOffice.Inbox.Queued', issued: 'AgentOffice.Inbox.Issued', delivered: 'AgentOffice.Inbox.Delivered',
+  expired: 'AgentOffice.Inbox.Expired', failed: 'AgentOffice.Inbox.Failed', resume: 'AgentOffice.Inbox.Resume',
+  reopened: 'AgentOffice.Inbox.Reopened', lost: 'AgentOffice.Inbox.Lost',
+};
+const INBOX_FINAL = new Set(['delivered', 'expired', 'failed', 'reopened', 'lost']);
+// What the page says after a message was accepted.
+function sentNote(r) {
+  if (!r || !r.queued) return t('AgentOffice.Send.Reopened');
+  if (r.via === 'socket') return t(r.idle ? 'AgentOffice.Send.SocketSentIdle' : 'AgentOffice.Send.SocketSent', { id: r.id });
+  return t(r.idle ? 'AgentOffice.Send.QueuedIdle' : 'AgentOffice.Send.Queued', { id: r.id });
+}
+
+// =====================================================================
+// Static map (rooms in CSS, furniture as SVG symbols)
+// =====================================================================
+applyI18n(); // static page text first: everything below may overwrite parts of it
+const $ = id => document.getElementById(id);
+// Resource texts go into innerHTML templates of the map below: escaped like any other text.
+const esc = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const roomsEl = $('rooms'), furnEl = $('furniture'), peopleEl = $('people');
+
+function box(parent, cls, r, html) {
+  const el = document.createElement('div');
+  el.className = cls;
+  el.style.left = `${r.x}px`;
+  el.style.top = `${r.y}px`;
+  if (r.w) el.style.width = `${r.w}px`;
+  if (r.h) el.style.height = `${r.h}px`;
+  if (html) el.innerHTML = html;
+  parent.appendChild(el);
+  return el;
+}
+const VIEWBOX = {
+  'desk-coord': '0 0 56 44', 'desk-dev': '0 0 52 42', 'desk-dev-active': '0 0 52 42', 'chair-aud': '0 0 24 22',
+  'prop-bookshelf': '0 0 40 28', 'prop-whiteboard': '0 0 40 28', 'prop-server': '0 0 36 28',
+  'prop-plant': '0 0 28 28', 'prop-sofa': '0 0 64 28', 'prop-table': '0 0 40 24',
+};
+const sym = (cls, id, r) => box(furnEl, `sym ${cls}`, r, `<svg viewBox="${VIEWBOX[id]}"><use href="#${id}"></use></svg>`);
+
+// Seats light up while their agent works: dev desks swap to the glowing-monitor symbol.
+const seatEls = new Map(); // `${room}:${seat}` -> element
+function setSeatOn(el, on) {
+  if (el.classList.contains('on') === on) return;
+  el.classList.toggle('on', on);
+  if (el.classList.contains('dev')) el.querySelector('use').setAttribute('href', on ? '#desk-dev-active' : '#desk-dev');
+}
+
+const roomEls = new Map(); // room key -> element
+
+// Hall
+const hallEl = box(roomsEl, 'room hall', HALL,
+  `<div class="room-head"><span class="room-title">🏟 ${esc(t('AgentOffice.Room.Hall'))} <small>${esc(t('AgentOffice.Map.Seats', { n: HALL_SEATS }))}</small></span></div>`);
+hallEl.style.setProperty('--room', HALL_COLOR);
+roomEls.set('hall', hallEl);
+box(furnEl, 'stage', { x: HALL.x + HALL.w - 236, y: HALL.y + 10, w: 220, h: 24 }, esc(t('AgentOffice.Map.Stage')));
+for (let s = 0; s < HALL_SEATS; s++) {
+  const c = hallChair(s);
+  seatEls.set(`hall:${s}`, sym('chair', 'chair-aud', { x: c.x - 12, y: c.y - 14, w: 24, h: 22 }));
+}
+
+// Information room: channel chips, then the intake-scheduler desk between a server rack and a board.
+const infoEl = box(roomsEl, 'room info', INFO,
+  `<div class="room-head"><span class="room-title">📡 ${esc(t('AgentOffice.Room.Info'))}</span><span class="room-badge">${esc(t('AgentOffice.Info.Schedule', { n: 30 }))}</span></div>`);
+infoEl.style.setProperty('--room', INFO_COLOR);
+roomEls.set('info', infoEl);
+const infoBadge = infoEl.querySelector('.room-badge');
+const chanEls = new Map(CHANNELS.map(([key, label], i) =>
+  [key, box(furnEl, 'chan', { x: INFO.x + 12 + i * 62, y: INFO.y + 44, w: 58, h: 22 }, `<i class="dot gray"></i><span>${label}</span>`)]));
+box(furnEl, 'coord-box', { x: INFO.x + 12, y: INFO.y + 80, w: INFO.w - 24, h: 168 }, `<span>${esc(t('AgentOffice.Map.IntakeDesk'))}</span>`);
+sym('rack', 'prop-server', { x: INFO.x + 26, y: INFO.y + 158, w: 40, h: 31 });
+sym('board', 'prop-whiteboard', { x: INFO.x + INFO.w - 70, y: INFO.y + 158, w: 44, h: 31 });
+sym('desk lead', 'desk-coord', { x: INFO_DESK.x - 32, y: INFO_DESK.y - 25, w: 64, h: 50 });
+const infoFoot = box(furnEl, 'info-foot', { x: INFO.x + 12, y: INFO.y + INFO.h - 34, w: INFO.w - 24, h: 20 });
+
+// Break room
+const loungeEl = box(roomsEl, 'room lounge', LOUNGE,
+  `<div class="room-head"><span class="room-title">☕ ${esc(t('AgentOffice.Room.Lounge'))}</span><span class="room-icons"><i title="${esc(t('AgentOffice.Map.Tv'))}">📺</i><i title="${esc(t('AgentOffice.Map.Coffee'))}">☕</i></span></div>`);
+loungeEl.style.setProperty('--room', LOUNGE_COLOR);
+roomEls.set('lounge', loungeEl);
+SOFAS.forEach(s => sym('sofa', 'prop-sofa', { x: s.x - 38, y: s.y - 16, w: 76, h: 33 }));
+sym('table', 'prop-table', { x: LOUNGE.x + LOUNGE.w / 2 - 26, y: LOUNGE.y + 168, w: 52, h: 31 });
+sym('plant', 'prop-plant', { x: LOUNGE.x + 12, y: LOUNGE.y + LOUNGE.h - 40, w: 28, h: 28 });
+
+// Departments
+DEPT.forEach((D, k) => {
+  const el = box(roomsEl, 'room dept', D.room,
+    `<div class="room-head"><span class="room-title">P${k + 1} · <b class="dept-owner">${esc(t('AgentOffice.Room.Empty'))}</b></span><i class="dot room-flag"></i></div>`);
+  el.style.setProperty('--room', ROOM_COLORS[k]);
+  roomEls.set(`dept${k}`, el);
+  sym('shelf', 'prop-bookshelf', D.shelf);
+  sym('board', 'prop-whiteboard', D.board);
+  sym('rack', 'prop-server', D.rack);
+  box(furnEl, 'coord-box', D.coordBox, `<span>${esc(t('AgentOffice.Map.CoordBox'))}</span>`);
+  const c = D.coordDesk;
+  seatEls.set(`dept${k}:-1`, sym('desk lead', 'desk-coord', { x: c.x - 32, y: c.y - 25, w: 64, h: 50 }));
+  for (let s = 0; s < DEPT_SEATS; s++) {
+    const d = D.desk(s);
+    seatEls.set(`dept${k}:${s}`, sym('desk dev', 'desk-dev', { x: d.x - 28, y: d.y - 23, w: 56, h: 46 }));
+  }
+  sym('plant', 'prop-plant', { x: D.room.x + D.room.w - 34, y: D.room.y + D.room.h - 34, w: 24, h: 24 });
+});
+
+// Interactive map pieces live in the people layer (it sits on top and takes the clicks).
+// intake-scheduler: a fixed robot at the information room desk, not a walking agent.
+const schedEl = document.createElement('div');
+schedEl.className = 'person sched sit sit-desk';
+schedEl.innerHTML = `
+  <div class="pill"><img alt="" src="/assets/emotes/exclamation.png"><span></span></div>
+  <div class="sprite"><img alt="intake-scheduler" src="/assets/characters/robot/back.png"></div>
+  <div class="tag"><i class="dot"></i><span class="name">${esc(t('AgentOffice.Map.Scheduler'))}</span></div>`;
+schedEl.style.transform = `translate(${INFO_DESK.x - 21}px, ${INFO_DESK.y + 30 - 56}px)`;
+schedEl.style.zIndex = String(INFO_DESK.y + 30);
+schedEl.addEventListener('click', () => select(SCHED_ID));
+// Coordinator reply bubbles, one beside each department's coordinator desk.
+const bubbleEls = DEPT.map(D => {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'reply-bubble';
+  el.hidden = true;
+  el.style.left = `${D.room.x + 22}px`;
+  el.style.top = `${D.room.y + 102}px`;
+  el.innerHTML = '<i aria-hidden="true">💬</i><span></span>';
+  el.addEventListener('click', e => { e.stopPropagation(); if (el.dataset.id) openChat(el.dataset.id); });
+  return el;
+});
+peopleEl.append(schedEl, ...bubbleEls);
+
+// =====================================================================
+// Characters (Kenney Toon Characters, CC0) and emotes (Kenney Emotes, CC0)
+// =====================================================================
+const COORD_CHARS = ['malePerson', 'femalePerson'];
+const SUB_CHARS = ['maleAdventurer', 'femaleAdventurer', 'zombie', 'malePerson', 'femalePerson'];
+const POSES = ['idle', 'back', 'think', 'talk', 'cheer0', 'cheer1', ...Array.from({ length: 8 }, (_, i) => `walk${i}`)];
+const EMOTES = ['dots1', 'dots2', 'dots3', 'idea', 'star', 'sleeps', 'cloud', 'exclamation'];
+
+function hashOf(text) {
+  let h = 0;
+  for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h;
+}
+function charOf(a) {
+  if (isOtherCli(a)) return 'robot';
+  if (a.kind === 'claude') return COORD_CHARS[hashOf(a.sessionId) % COORD_CHARS.length];
+  if (a.type === 'workflow-subagent' || a.external) return 'robot'; // workflow agents, Gemini/agy CLI calls
+  return SUB_CHARS[hashOf(a.type) % SUB_CHARS.length];
+}
+const spriteUrl = (ch, pose) => `/assets/characters/${ch}/${pose}.png`;
+const emoteUrl = name => `/assets/emotes/${name}.png`;
+for (const ch of new Set([...COORD_CHARS, ...SUB_CHARS, 'robot'])) for (const p of POSES) new Image().src = spriteUrl(ch, p);
+for (const e of EMOTES) new Image().src = emoteUrl(e);
+
+const people = new Map(); // agent id -> person view
+
+function createPerson(a) {
+  const el = document.createElement('div');
+  el.className = `person ${a.kind}`;
+  el.innerHTML = `
+    <div class="pill"><img alt=""><span></span></div>
+    <div class="sprite"><img alt=""></div>
+    <div class="tag"><i class="dot"></i><span class="name"></span></div>
+    <div class="wfbar" hidden><i></i></div>`;
+  el.addEventListener('click', () => select(a.id));
+  peopleEl.appendChild(el);
+  // Subagents enter through the door; coordinators appear in their seat area.
+  const start = a.kind === 'subagent' ? DOOR : targetOf(a);
+  const p = {
+    el, sprite: el.querySelector('.sprite img'), pill: el.querySelector('.pill'),
+    pillImg: el.querySelector('.pill img'), pillText: el.querySelector('.pill span'),
+    char: charOf(a), pose: null, emote: undefined, agent: a, state: null,
+    x: start.x, y: start.y, room: a.kind === 'subagent' ? 'corridor' : start.room, walk: 0,
+  };
+  setPose(p, 'idle');
+  place(p, start.x, start.y, 0);
+  people.set(a.id, p);
+  return p;
+}
+
+function setPose(p, pose) {
+  if (p.pose === pose) return;
+  p.pose = pose;
+  p.sprite.src = spriteUrl(p.char, pose);
+}
+function setEmote(p, name) {
+  if (p.emote === name) return;
+  p.emote = name;
+  p.pillImg.style.display = name ? '' : 'none';
+  if (name) p.pillImg.src = emoteUrl(name);
+}
+
+function place(p, x, y, ms) {
+  p.el.style.transitionDuration = `${ms}ms`;
+  p.el.style.transform = `translate(${x - 21}px, ${y - 56}px)`;
+  p.el.style.zIndex = String(Math.round(y));
+}
+
+const SEATED = ['sit', 'sit-desk', 'sit-hall', 'sit-sofa'];
+function setSeat(p, pose) {
+  p.el.classList.remove(...SEATED);
+  if (pose !== 'stand') p.el.classList.add('sit', `sit-${pose}`);
+}
+
+// Walk through waypoints; a newer walk cancels the older one.
+function walkPath(p, points, onArrive) {
+  const id = ++p.walk;
+  const step = i => {
+    if (id !== p.walk) return;
+    if (i >= points.length) { p.el.classList.remove('walking'); onArrive && onArrive(); return; }
+    const { x, y } = points[i];
+    const dist = Math.hypot(x - p.x, y - p.y);
+    if (dist < 2) return step(i + 1);
+    const ms = Math.round((dist / SPEED) * 1000);
+    p.el.classList.add('walking');
+    setSeat(p, 'stand');
+    p.el.classList.toggle('left', x < p.x);
+    place(p, x, y, ms);
+    p.x = x; p.y = y;
+    setTimeout(() => step(i + 1), ms);
+  };
+  step(0);
+}
+
+// Changing rooms goes along the walkways between rooms.
+function route(p, toRoom, t) {
+  if (p.room === toRoom) return [t];
+  const from = p.room === 'corridor' ? GAP_TOP : gapFor(p.room);
+  const to = gapFor(toRoom);
+  if (from === to) return [{ x: p.x, y: from }, { x: t.x, y: to }, t];
+  const gx = VERTICAL_GAPS.reduce((best, g) => (Math.abs(g - t.x) < Math.abs(best - t.x) ? g : best));
+  return [{ x: p.x, y: from }, { x: gx, y: from }, { x: gx, y: to }, { x: t.x, y: to }, t];
+}
+
+// One clock drives every sprite frame and emote.
+let frame = 0;
+setInterval(() => {
+  if (document.hidden) return; // no animation work in a background tab
+  frame++;
+  for (const p of people.values()) {
+    const c = p.el.classList;
+    if (c.contains('walking')) setPose(p, `walk${frame % 8}`);
+    else if (c.contains('sit-desk') || c.contains('sit-hall')) setPose(p, 'back');
+    else if (c.contains('sit-sofa')) setPose(p, 'idle');
+    else if (p.agent.status === 'done') setPose(p, `cheer${Math.floor(frame / 4) % 2}`);
+    else if (p.agent.status === 'working') setPose(p, Math.floor(frame / 10) % 2 ? 'think' : 'talk');
+    else setPose(p, 'idle');
+    const e = p.leaving ? null : p.state && p.state.emote;
+    setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+  }
+}, 100);
+
+// =====================================================================
+// UI state
+// =====================================================================
+let state = { agents: [], log: [], tokensPerMinute: 0, contextWindow: 200000 };
+let selectedId = null;
+let filterKey = 'all';
+let activeTab = 'detail';
+let focusRoom = null; // room chosen in the sidebar, shown in the "Phòng" tab
+let sched = schedInfo(); // information room data, refreshed on every render
+let connected = false;   // live SSE connection (the Log tab's "Live" badge)
+let renaming = null;     // id of the coordinator whose rename row is open
+let logFilter = 'all';   // Log tab filter: all | shell | thinking
+let chat = null;         // open chat: { sessionId, replyT, hadNew, messages, sent, loading, error, note }
+
+function select(id) {
+  selectedId = id;
+  focusRoom = null;
+  renderAll();
+}
+
+// =====================================================================
+// Rendering
+// =====================================================================
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
+function renderInfoRoom() {
+  setText(infoBadge, t('AgentOffice.Info.Schedule', { n: sched.interval || 30 }));
+  for (const c of sched.channels) {
+    const el = chanEls.get(c.key);
+    el.firstElementChild.className = `dot ${CHANNEL_TONE[c.status]}`;
+    el.title = `${c.label}: ${sched.connected ? channelText(c.status) : t('AgentOffice.Info.NotConnectedLower')}${c.newCount ? ` · ${t('AgentOffice.Info.NewCount', { n: c.newCount })}` : ''}`;
+  }
+  const fresh = sched.channels.reduce((n, c) => n + c.newCount, 0);
+  const on = sched.channels.filter(c => c.status === 'ok').length;
+  setText(schedEl.querySelector('.pill span'),
+    !sched.connected ? t('AgentOffice.Info.NotConnected') : !sched.active ? sched.label
+      : fresh ? t('AgentOffice.Info.NewCount', { n: fresh }) : t('AgentOffice.Info.SourceCount', { n: on }));
+  schedEl.querySelector('.pill img').style.display = fresh ? '' : 'none';
+  schedEl.dataset.tone = sched.tone;
+  schedEl.classList.toggle('selected', selectedId === SCHED_ID);
+  schedEl.classList.toggle('dim', filterKey !== 'all');
+  schedEl.title = `intake-scheduler — ${sched.label}`;
+  setText(infoFoot, !sched.connected ? t('AgentOffice.Info.NoSources')
+    : sched.lastRun ? t('AgentOffice.Info.LastScan', { time: sched.lastRun.toLocaleTimeString(i18nLocale(), { hour12: false }) })
+      : t('AgentOffice.Info.NeverScanned'));
+}
+
+// Reply bubble beside the desk of each department's coordinator: start of its latest answer.
+function renderBubbles(agents) {
+  bubbleEls.forEach((el, k) => {
+    const owner = ownerOf(agents, k);
+    const reply = owner && owner.reply;
+    el.hidden = !reply;
+    if (!reply) { delete el.dataset.id; return; }
+    el.dataset.id = owner.id;
+    setText(el.lastElementChild, reply.text.length > 18 ? `${reply.text.slice(0, 18).trimEnd()}...` : reply.text);
+    el.title = t('AgentOffice.Map.BubbleTitle', { name: owner.name });
+    el.classList.toggle('new', isNewReply(owner));
+  });
+}
+
+function renderMap(agents, lounge, states) {
+  const lit = new Set();
+  for (const a of agents) {
+    if (!lounge.has(a.id) && (a.status === 'working' || a.waiting)) lit.add(`${a.room}:${a.seat}`);
+  }
+  for (const [key, el] of seatEls) setSeatOn(el, lit.has(key));
+
+  for (let k = 0; k < DEPARTMENTS; k++) {
+    const el = roomEls.get(`dept${k}`);
+    const owner = ownerOf(agents, k);
+    el.classList.toggle('taken', !!owner);
+    el.querySelector('.dept-owner').textContent = owner ? owner.name : t('AgentOffice.Room.Empty');
+    el.querySelector('.room-flag').className = `dot room-flag ${owner ? states.get(owner.id).tone : 'none'}`;
+  }
+  for (const [key, el] of roomEls) el.classList.toggle('focus', key === focusRoom);
+  renderInfoRoom();
+  renderBubbles(agents);
+
+  const seen = new Set();
+  for (const a of agents) {
+    seen.add(a.id);
+    const p = people.get(a.id) || createPerson(a);
+    const st = states.get(a.id);
+    p.agent = a;
+    p.state = st;
+    const to = targetOf(a, lounge.get(a.id));
+    p.el.style.setProperty('--c', `hsl(${a.hue} 60% 55%)`);
+    p.el.dataset.tone = st.tone;
+    p.el.classList.toggle('selected', a.id === selectedId);
+    p.el.classList.toggle('dim', filterKey !== 'all' && st.key !== filterKey);
+    p.el.querySelector('.name').textContent = shortName(a);
+    p.pillText.textContent = st.short;
+    p.pill.hidden = !st.short && !st.emote;
+    p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''} — ${st.label}`;
+    const wf = wfActive(a)[0];
+    const bar = p.el.querySelector('.wfbar');
+    bar.hidden = !wf;
+    if (wf) {
+      bar.firstElementChild.style.width = `${wfPct(wf)}%`;
+      p.el.title += `\nWorkflow ${wf.name}: ${wfStats(wf)}`;
+    }
+    if (to.x !== p.x || to.y !== p.y || p.room !== to.room) {
+      const path = route(p, to.room, to);
+      p.room = to.room;
+      walkPath(p, path, () => setSeat(p, to.pose));
+    } else if (!p.el.classList.contains('walking')) {
+      setSeat(p, to.pose);
+    }
+  }
+  // Agents gone from the state walk out through the door.
+  for (const [id, p] of people) {
+    if (seen.has(id) || p.leaving) continue;
+    p.leaving = true;
+    p.pill.hidden = false;
+    p.pillText.textContent = t('AgentOffice.Map.Goodbye');
+    walkPath(p, [{ x: p.x, y: gapFor(p.room) }, { x: DOOR.x, y: gapFor(p.room) }, DOOR], () => {
+      p.el.classList.add('gone');
+      setTimeout(() => { p.el.remove(); people.delete(id); }, 600);
+    });
+  }
+}
+
+function renderHeader(agents, states) {
+  const active = agents.filter(a => a.status === 'working' || a.waiting).length;
+  const cost = state.cost || {};
+  const today = cost.today === null || cost.today === undefined ? (cost.running ? t('AgentOffice.Cost.Computing') : '—') : fmtUsd(cost.today);
+  $('subtitle').textContent = t('AgentOffice.Header.Subtitle', { active, tpm: fmtK(state.tokensPerMinute || 0), today });
+  const clock = ms => new Date(ms).toLocaleTimeString(i18nLocale(), { hour12: false });
+  $('subtitle').title = [cost.error ? keyedText(cost, 'error')
+    : cost.updatedAt ? t('AgentOffice.Cost.FromCcusageAt', { time: clock(cost.updatedAt) }) : t('AgentOffice.Cost.FromCcusage'),
+  cost.warning ? keyedText(cost, 'warning') : ''].filter(Boolean).join('\n');
+  $('subtitle').classList.toggle('warn', !!cost.warning);
+  $('cost-refresh').classList.toggle('spin', !!cost.running);
+  $('cost-refresh').disabled = !!cost.running;
+
+  // Plan limits from Anthropic (same % as /usage); the ccusage 5-hour block goes in the tooltip.
+  const b = cost.block;
+  const pl = state.plan || {};
+  const limits = pl.limits || [];
+  const session = limits.find(l => l.kind === 'session');
+  const tAt = d => new Date(d).toLocaleString(i18nLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  const planError = pl.error ? keyedText(pl, 'error') : '';
+  if (session) {
+    const weekly = limits.find(l => l.kind === 'weekly_all');
+    $('usage-label').textContent = t('AgentOffice.Usage.Label');
+    $('usage-text').textContent = t('AgentOffice.Usage.Session', { percent: Math.round(session.percent) })
+      + (weekly ? t('AgentOffice.Usage.Week', { percent: Math.round(weekly.percent) }) : '')
+      + (session.resetsAt ? t('AgentOffice.Usage.Left', { time: fmtDur(Math.max(0, session.resetsAt - Date.now())) }) : '');
+    $('usage-bar').style.width = `${Math.min(100, session.percent).toFixed(1)}%`;
+    $('usage').dataset.severity = session.percent >= 90 ? 'high' : session.percent >= 70 ? 'mid' : 'low';
+    $('usage').title = [
+      t('AgentOffice.Usage.TitleHead'),
+      ...limits.map(l => `• ${keyedText(l, 'label')}: ${l.percent.toFixed(1)}%${l.resetsAt ? t('AgentOffice.Usage.ResetsAt', { time: tAt(l.resetsAt) }) : ''}`),
+      ...(b ? [t('AgentOffice.Usage.BlockLine', { usd: fmtUsd(b.usd), tokens: fmtTok(b.tokens), rate: fmtUsd(b.costPerHour) })] : []),
+      t('AgentOffice.Usage.Updated', { time: clock(pl.updatedAt) }),
+    ].join('\n');
+  } else if (b) {
+    $('usage-label').textContent = t('AgentOffice.Usage.Block');
+    delete $('usage').dataset.severity;
+    const nowMs = Date.now();
+    const total = b.end - b.start;
+    $('usage-text').textContent = t('AgentOffice.Usage.BlockText', { usd: fmtUsd(b.usd), left: fmtDur(Math.max(0, b.end - nowMs)) })
+      + (b.projectedUsd ? ` · ~${fmtUsd(b.projectedUsd)}` : '');
+    $('usage-bar').style.width = `${Math.min(100, ((nowMs - b.start) / total) * 100).toFixed(1)}%`;
+    const hm = d => new Date(d).toLocaleTimeString(i18nLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
+    $('usage').title = t('AgentOffice.Usage.BlockTitle', { start: hm(b.start), end: hm(b.end), usd: fmtUsd(b.usd),
+      tokens: fmtTok(b.tokens), output: fmtTok(b.output), rate: fmtUsd(b.costPerHour) })
+      + (b.projectedUsd ? t('AgentOffice.Usage.BlockProjected', { usd: fmtUsd(b.projectedUsd) }) : '')
+      + `\n${t('AgentOffice.Usage.BlockBar')}` + (planError ? `\n${planError}` : '');
+  } else {
+    $('usage-label').textContent = t('AgentOffice.Usage.Block');
+    $('usage').title = planError;
+    $('usage-text').textContent = t(cost.running ? 'AgentOffice.Cost.Computing' : 'AgentOffice.Usage.NoBlock');
+    $('usage-bar').style.width = '0';
+  }
+  const counts = new Map();
+  for (const a of agents) { const k = states.get(a.id).key; counts.set(k, (counts.get(k) || 0) + 1); }
+  if (filterKey !== 'all' && !counts.has(filterKey)) filterKey = 'all';
+  const chips = [{ key: 'all', label: t('AgentOffice.Common.All'), n: agents.length, tone: '' },
+    ...[...counts].map(([key, n]) => ({ key, label: chipLabel(key), n, tone: toneOfKey(key) }))];
+  $('chips').replaceChildren(...chips.map(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `chip${c.key === filterKey ? ' active' : ''}`;
+    if (c.tone) b.innerHTML = `<i class="dot ${c.tone}"></i>`;
+    b.append(`${c.label} (${c.n})`);
+    b.addEventListener('click', () => { filterKey = c.key; renderAll(); });
+    return b;
+  }));
+}
+
+const roomCount = (agents, lounge, key) => agents.filter(a => a.room === key && !lounge.has(a.id)).length;
+const deptLabel = (agents, k) => { const owner = ownerOf(agents, k); return `P${k + 1} · ${owner ? owner.name : t('AgentOffice.Room.Empty')}`; };
+
+// The lists are rebuilt only when what they show changed (renders run up to ~3 times a second).
+let roomListSig = '', agentListSig = '';
+
+function renderSidebar(agents, lounge, states) {
+  const rooms = [
+    { key: 'info', label: t('AgentOffice.Room.Info'), n: sched.active ? 1 : 0, cap: 1, color: INFO_COLOR, empty: !sched.active },
+    { key: 'hall', label: t('AgentOffice.Room.Hall'), n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS, color: HALL_COLOR },
+    { key: 'lounge', label: t('AgentOffice.Room.Lounge'), n: lounge.size, cap: LOUNGE_SEATS, color: LOUNGE_COLOR },
+    ...DEPT.map((_, k) => ({
+      key: `dept${k}`, label: deptLabel(agents, k), color: ROOM_COLORS[k], empty: !ownerOf(agents, k),
+      n: roomCount(agents, lounge, `dept${k}`), cap: DEPT_SEATS + 1,
+    })),
+  ];
+  setText($('room-count'), t('AgentOffice.Sidebar.Areas', { n: rooms.length }));
+  const roomSig = JSON.stringify([rooms, focusRoom]);
+  if (roomSig !== roomListSig) {
+    roomListSig = roomSig;
+    $('room-list').replaceChildren(...rooms.map(r => {
+      const li = document.createElement('li');
+      li.className = `${r.empty ? 'vacant' : ''}${focusRoom === r.key ? ' active' : ''}`;
+      li.innerHTML = `<i class="room-dot" style="background:${r.color}"></i><span class="room-name"></span><span class="mono">${r.n}/${r.cap}</span>`;
+      li.querySelector('.room-name').textContent = r.label;
+      li.addEventListener('click', () => {
+        if (r.key === 'info') selectedId = SCHED_ID; // the scheduler is the room's only member
+        focusRoom = r.key;
+        activeTab = 'room';
+        renderAll();
+      });
+      return li;
+    }));
+  }
+
+  // intake-scheduler first, then each coordinator followed by its subagents (nested).
+  const match = a => filterKey === 'all' || states.get(a.id).key === filterKey;
+  const ids = new Set(agents.map(a => a.id));
+  const kids = new Map();
+  for (const a of agents) {
+    if (a.kind === 'subagent' && ids.has(a.parent)) {
+      if (!kids.has(a.parent)) kids.set(a.parent, []);
+      kids.get(a.parent).push(a);
+    }
+  }
+  const cost = a => (a.cost ? ` · ${fmtUsd(a.cost.usd)}` : '');
+  const card = (a, sub, dim) => ({
+    id: a.id, name: a.name, tone: states.get(a.id).tone, sub, dim: !!dim, selected: a.id === selectedId,
+    title: a.model ? `${a.name} (${a.model})` : a.name,
+    wf: wfActive(a).map(w => ({ pct: wfPct(w), text: `${w.done}/${w.started}`, title: `${w.name} · ${wfStats(w)}` })),
+  });
+  const groups = [];
+  if (filterKey === 'all') {
+    const on = sched.channels.filter(c => c.status !== 'off').map(c => c.label);
+    groups.push({
+      card: {
+        id: SCHED_ID, name: 'intake-scheduler', tone: sched.tone, selected: selectedId === SCHED_ID, wf: [],
+        title: `intake-scheduler — ${sched.label}`,
+        sub: !sched.connected ? t('AgentOffice.Sidebar.SchedNotConnected')
+          : on.length ? t('AgentOffice.Sidebar.SchedReceiving', { channels: on.join('/') }) : t('AgentOffice.Sidebar.SchedNoSources'),
+      },
+      children: [],
+    });
+  }
+  for (const a of agents) {
+    if (a.kind === 'subagent' && ids.has(a.parent)) continue; // listed under its coordinator
+    const all = a.kind === 'claude' ? kids.get(a.id) || [] : [];
+    const shown = all.filter(match);
+    if (!match(a) && !shown.length) continue;
+    const where = roomShort(a, lounge.has(a.id));
+    const sub = all.length ? t('AgentOffice.Sidebar.CoordSub', { where, n: all.length }) : `${states.get(a.id).label} · ${where}`;
+    groups.push({
+      card: card(a, sub + cost(a), !match(a)),
+      children: shown.map(s => card(s, `${states.get(s.id).label} · ${roomShort(s, lounge.has(s.id))}`)),
+    });
+  }
+  setText($('live-count'), t('AgentOffice.Sidebar.Live', { n: agents.length + (sched.active ? 1 : 0) }));
+  const sig = JSON.stringify(groups);
+  if (sig === agentListSig) return;
+  agentListSig = sig;
+  const cardEl = c => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = `agent-card${c.selected ? ' selected' : ''}${c.dim ? ' dim' : ''}`;
+    el.innerHTML = '<div class="agent-top"><span class="agent-name"></span><i class="dot"></i></div><div class="agent-sub"></div>';
+    el.querySelector('.agent-name').textContent = c.name;
+    el.querySelector('.dot').className = `dot ${c.tone}`;
+    el.querySelector('.agent-sub').textContent = c.sub;
+    el.title = c.title;
+    for (const w of c.wf) {
+      const line = document.createElement('div');
+      line.className = 'wf-mini';
+      line.innerHTML = '<div class="wf-track"><i></i></div><span class="mono"></span>';
+      line.querySelector('i').style.width = `${w.pct}%`;
+      line.querySelector('span').textContent = w.text;
+      line.title = w.title;
+      el.appendChild(line);
+    }
+    el.addEventListener('click', () => select(c.id));
+    return el;
+  };
+  $('agent-list').replaceChildren(...groups.map(g => {
+    if (!g.children.length) return cardEl(g.card);
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-group';
+    const nest = document.createElement('div');
+    nest.className = `agent-children${g.children.some(c => c.selected) ? ' has-selected' : ''}`;
+    nest.append(...g.children.map(cardEl));
+    wrap.append(cardEl(g.card), nest);
+    return wrap;
+  }));
+}
+
+// "P3 · AdminSetup · Bàn #2"
+function whereText(a, agents, lounge) {
+  if (lounge.has(a.id)) return t('AgentOffice.RoomTab.WhereSofa', { n: lounge.get(a.id) + 1 });
+  const k = deptIndex(a.room);
+  if (k === null) return t('AgentOffice.RoomTab.WhereHall', { n: a.seat + 1 });
+  return `${deptLabel(agents, k)} · ${a.kind === 'claude' ? t('AgentOffice.RoomTab.CoordDesk') : t('AgentOffice.RoomTab.Desk', { n: a.seat + 1 })}`;
+}
+
+function renderRoomTab(roomKey, a, agents, lounge, states) {
+  setText($('r-where'), a ? whereText(a, agents, lounge) : t('AgentOffice.RoomTab.WhereInfo'));
+  let name, cap, items;
+  if (roomKey === 'info') {
+    name = t('AgentOffice.Room.Info');
+    cap = 1;
+    items = sched.active ? [{ id: SCHED_ID, name: 'intake-scheduler', tone: sched.tone, label: sched.label }] : [];
+  } else {
+    const k = deptIndex(roomKey);
+    name = roomKey === 'lounge' ? t('AgentOffice.Room.Lounge') : k === null ? t('AgentOffice.Room.Hall') : deptLabel(agents, k);
+    cap = roomKey === 'lounge' ? LOUNGE_SEATS : k === null ? HALL_SEATS : DEPT_SEATS + 1;
+    items = agents.filter(x => (roomKey === 'lounge' ? lounge.has(x.id) : x.room === roomKey && !lounge.has(x.id)))
+      .map(x => ({ id: x.id, name: x.name, tone: states.get(x.id).tone, label: states.get(x.id).label }));
+  }
+  setText($('r-name'), name);
+  setText($('r-count'), `${items.length}/${cap}`);
+  const list = $('r-members');
+  const sig = JSON.stringify(items);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.replaceChildren(...(items.length ? items.map(x => {
+    const li = document.createElement('li');
+    li.innerHTML = '<i class="dot"></i><span class="m-name"></span><span class="muted small"></span>';
+    li.querySelector('.dot').className = `dot ${x.tone}`;
+    li.querySelector('.m-name').textContent = x.name;
+    li.querySelector('.small').textContent = x.label;
+    li.addEventListener('click', () => select(x.id));
+    return li;
+  }) : [Object.assign(document.createElement('li'), { className: 'muted small', textContent: t('AgentOffice.RoomTab.EmptyRoom') })]));
+}
+
+// Log tab: shell = Bash/PowerShell calls, thinking = entries that are not a tool call.
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+const logKind = e => (e.tool ? (SHELL_TOOLS.has(e.tool) ? 'shell' : 'tool') : 'thinking');
+let logSig = '';
+let logNote = null; // { text, until } shown under the log input after a send
+function renderLog(entries) {
+  document.querySelectorAll('#log-filter button').forEach(b => b.classList.toggle('active', b.dataset.filter === logFilter));
+  $('log-live').classList.toggle('off', !connected);
+  setText($('log-live'), t(connected ? 'AgentOffice.Log.Live' : 'AgentOffice.Log.Offline'));
+  // Oldest first like a terminal; the newest line stays in view unless the user scrolled up.
+  const shown = entries.filter(e => logFilter === 'all' || logKind(e) === logFilter).slice(0, 80).reverse();
+  const sig = `${selectedId}|${logFilter}|${shown.map(e => e.id).join(',')}`;
+  if (sig === logSig) return;
+  const el = $('d-log');
+  const sameView = logSig.split('|', 2).join('|') === sig.split('|', 2).join('|');
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  logSig = sig;
+  el.replaceChildren(...(shown.length ? shown.map(logItem)
+    : [Object.assign(document.createElement('li'), { className: 'idle', textContent: t(logFilter === 'all' ? 'AgentOffice.Log.Empty' : 'AgentOffice.Log.NoMatch') })]));
+  if (!sameView || atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function renderSchedDetail(agents, lounge, states) {
+  $('d-avatar').src = spriteUrl('robot', 'idle');
+  setText($('d-name'), 'intake-scheduler');
+  setText($('d-model'), '');
+  setText($('d-state'), sched.label);
+  $('d-state').className = `state-chip ${sched.tone}`;
+  setText($('d-room'), t('AgentOffice.Room.Info'));
+  setText($('s-status'), sched.label);
+  setText($('s-interval'), sched.interval ? `${sched.interval}s` : '—');
+  setText($('s-last'), sched.lastRun ? sched.lastRun.toLocaleString(i18nLocale(), { hour12: false }) : '—');
+  const list = $('s-channels');
+  const sig = JSON.stringify([sched.connected, sched.channels]);
+  if (list.dataset.sig !== sig) {
+    list.dataset.sig = sig;
+    list.replaceChildren(...sched.channels.map(c => {
+      const li = document.createElement('li');
+      li.innerHTML = '<i class="dot"></i><span class="m-name"></span><span class="muted small"></span>';
+      li.querySelector('.dot').className = `dot ${CHANNEL_TONE[c.status]}`;
+      li.querySelector('.m-name').textContent = c.label;
+      li.querySelector('.small').textContent = sched.connected
+        ? `${channelText(c.status)}${c.newCount ? ` · ${t('AgentOffice.Info.NewCount', { n: c.newCount })}` : ''}` : t('AgentOffice.Info.NotConnected');
+      return li;
+    }));
+  }
+  setText($('s-note'), sched.connected ? '' : t('AgentOffice.Sched.NotConnectedNote'));
+  renderLog(state.log.filter(e => e.agentId === SCHED_ID || e.who === 'intake-scheduler'));
+  $('move-card').hidden = true;
+  renderRoomTab('info', null, agents, lounge, states);
+}
+
+function renderDetail(agents, lounge, states) {
+  const isSched = selectedId === SCHED_ID;
+  const a = isSched ? null : agents.find(x => x.id === selectedId);
+  $('detail-empty').hidden = isSched || !!a;
+  $('detail-body').hidden = !isSched && !a;
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
+  for (const tab of ['detail', 'log', 'room']) $(`tab-${tab}`).hidden = tab !== activeTab;
+  if (!isSched && !a) return;
+
+  // Pieces that only exist for Claude sessions are hidden for the scheduler.
+  $('d-sched').hidden = !isSched;
+  $('d-agent-cards').hidden = isSched;
+  $('session-actions').hidden = isSched;
+  $('action-note').hidden = isSched;
+  $('log-form').hidden = isSched;
+  $('log-note').hidden = isSched;
+  $('rename-btn').hidden = !a || a.kind !== 'claude'; // subagents cannot be renamed
+  if (renaming && (!a || renaming !== a.id)) renaming = null;
+  $('rename-row').hidden = !renaming;
+  if (!renaming) $('rename-note').hidden = true;
+  if (isSched) return renderSchedDetail(agents, lounge, states);
+
+  const st = states.get(a.id);
+  $('d-avatar').src = spriteUrl(charOf(a), 'idle');
+  $('d-name').textContent = a.name;
+  $('d-model').textContent = isOtherCli(a) ? `${a.provider}${a.model ? ` · ${a.model}` : ''}` : a.model || '';
+  $('d-state').textContent = st.label;
+  $('d-state').className = `state-chip ${st.tone}`;
+  $('d-room').textContent = roomLabel(a, agents, lounge.has(a.id));
+
+  // Detail tab
+  const activity = keyedText(a, 'activity');
+  $('d-task').textContent = a.description || activity || '—';
+  $('d-activity').textContent = a.description && a.activity !== a.description ? activity : '';
+  const max = state.contextWindow || 200000;
+  if (a.context) {
+    const windowSize = a.context > max ? 1000000 : max;
+    $('d-ctx').textContent = `${fmtK(a.context)} / ${fmtK(windowSize)}`;
+    $('d-ctx-bar').style.width = `${Math.min(100, (a.context / windowSize) * 100).toFixed(1)}%`;
+  } else {
+    $('d-ctx').textContent = '—';
+    $('d-ctx-bar').style.width = '0';
+  }
+  const coord = a.kind === 'claude' ? a : agents.find(c => c.id === a.parent);
+  const subs = coord ? agents.filter(s => s.parent === coord.id) : [];
+
+  // Workflow runs of the coordinator (finished ones stay a short while, marked done).
+  const runs = a.kind === 'claude' ? a.workflows || [] : [];
+  $('d-wf-card').hidden = !runs.length;
+  $('d-wf').replaceChildren(...runs.map(w => {
+    const row = document.createElement('div');
+    row.className = `wf-row${w.finished ? ' finished' : ''}`;
+    row.innerHTML = '<div class="wf-head"><span class="wf-name"></span><span class="mono wf-pct"></span></div><div class="wf-track"><i></i></div><div class="mono wf-stats"></div>';
+    row.querySelector('.wf-name').textContent = `${w.finished ? '✓' : '◌'} ${w.name}`;
+    row.querySelector('.wf-pct').textContent = `${wfPct(w)}%`;
+    row.querySelector('i').style.width = `${wfPct(w)}%`;
+    row.querySelector('.wf-stats').textContent = wfStats(w);
+    return row;
+  }));
+
+  // Cost is per session and shown on coordinators only (it already includes their subagents).
+  const sc = a.kind === 'claude' && a.cost;
+  const cs = state.cost || {};
+  $('d-cost-card').hidden = a.kind !== 'claude' || isOtherCli(a);
+  $('d-cost').textContent = sc ? fmtUsd(sc.usd) : cs.running ? t('AgentOffice.Cost.Computing') : '—';
+  $('d-cost-note').textContent = cs.error ? keyedText(cs, 'error')
+    : sc ? t('AgentOffice.Cost.SessionTokens', { tokens: fmtK(sc.tokens) })
+    : cs.updatedAt ? t('AgentOffice.Cost.NoData') : '';
+  const node = x => {
+    const s = document.createElement('span');
+    s.className = `node${x.id === a.id ? ' current' : ''}`;
+    s.textContent = x.name;
+    s.addEventListener('click', () => select(x.id));
+    return s;
+  };
+  const tree = $('d-tree');
+  tree.replaceChildren();
+  if (coord) {
+    tree.append(node(coord));
+    const shown = a.kind === 'claude' ? subs : [a];
+    if (shown.length) tree.append(Object.assign(document.createElement('span'), { className: 'arrow', textContent: '→' }));
+    shown.forEach(s => tree.append(node(s)));
+  } else tree.append(node(a));
+
+  // Latest reply of the coordinator (a subagent shows its coordinator's).
+  $('d-reply-card').hidden = !coord || isOtherCli(coord);
+  if (coord) {
+    setText($('d-reply'), coord.reply ? coord.reply.text : t('AgentOffice.Detail.NoReply'));
+    $('d-reply').classList.toggle('muted', !coord.reply);
+    $('d-reply-new').hidden = !isNewReply(coord);
+  }
+
+  // Log tab; its input sends to the coordinator with the same rules as the chat.
+  renderLog(state.log.filter(e => e.agentId === a.id));
+  const other = isOtherCli(coord);
+  const block = sendBlocked(coord, agents) ? busyText() : null;
+  $('log-form').hidden = other;
+  $('log-send').disabled = !coord || !!block || other;
+  setText($('log-note'), other ? t('AgentOffice.Log.OtherCli', { provider: coord.provider })
+    : logNote && logNote.until > Date.now() ? logNote.text
+    : !coord ? '' : block || (state.inboxEnabled ? sendHint(coord) : t('AgentOffice.Log.ResumeHint')));
+
+  // Room tab: the room picked in the sidebar, else the selected agent's room
+  renderRoomTab(focusRoom || (lounge.has(a.id) ? 'lounge' : a.room), a, agents, lounge, states);
+
+  // Move form: coordinators only (subagents follow their coordinator).
+  const mover = a.kind === 'claude' ? a : agents.find(c => c.id === a.parent);
+  $('move-card').hidden = !mover;
+  $('move-open').disabled = !mover;
+  if (mover) {
+    const sel = $('move-target');
+    const keep = sel.dataset.for === mover.id ? sel.value : null;
+    sel.dataset.for = mover.id;
+    const options = [
+      ...DEPT.map((_, k) => {
+        const owner = ownerOf(agents, k);
+        const seats = t('AgentOffice.RoomTab.Seats', { n: roomCount(agents, lounge, `dept${k}`), cap: DEPT_SEATS + 1 });
+        return [`dept${k}`, `${deptLabel(agents, k)} ${seats}${owner && owner.id !== mover.id ? t('AgentOffice.RoomTab.Swap') : ''}`];
+      }),
+      ['hall', `${t('AgentOffice.Room.Hall')} ${t('AgentOffice.RoomTab.Seats', { n: roomCount(agents, lounge, 'hall'), cap: HALL_SEATS })}`],
+    ];
+    const current = mover.dept !== null && mover.dept !== undefined ? `dept${mover.dept}` : 'hall';
+    // Rebuild only when the list changed, so live updates don't close an open dropdown.
+    const sig = JSON.stringify(options);
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.replaceChildren(...options.map(([value, label]) => Object.assign(document.createElement('option'), { value, textContent: label })));
+      sel.value = keep || current;
+    }
+    if (!keep) sel.value = current;
+    setText($('move-label'), t('AgentOffice.RoomTab.MoveNamed', { name: mover.name }));
+    $('move-confirm').disabled = sel.value === current;
+  }
+
+  // Session actions act on the coordinator (a subagent's buttons act on its coordinator).
+  const busy = mover && (mover.status === 'working' || agents.some(s => s.parent === mover.id && s.status === 'working'));
+  $('stop-btn').disabled = !busy || !!mover.stopping;
+  $('stop-btn').textContent = t(mover && mover.stopping ? 'AgentOffice.Actions.Stopping' : 'AgentOffice.Actions.Stop');
+  $('kill-btn').disabled = !mover || !mover.pid;
+  $('stop-btn').hidden = isOtherCli(mover);
+  $('kill-btn').hidden = isOtherCli(mover);
+  $('action-note').textContent = !mover ? ''
+    : isOtherCli(mover) ? t('AgentOffice.Actions.OtherCli', { provider: mover.provider })
+    : mover.stopping ? t('AgentOffice.Actions.StopSent')
+    : mover.pid ? t('AgentOffice.Actions.SessionPid', { name: mover.name, pid: mover.pid })
+    : t('AgentOffice.Actions.PidUnknown');
+}
+
+// Leave the select once a room is picked, so live updates (paused while it has focus) resume.
+$('move-target').addEventListener('change', e => { e.target.blur(); renderAll(); });
+$('move-open').addEventListener('click', () => { activeTab = 'room'; focusRoom = null; renderAll(); });
+$('move-confirm').addEventListener('click', async () => {
+  const sel = $('move-target');
+  $('move-confirm').disabled = true;
+  try {
+    await postJson('/move', { id: sel.dataset.for, room: sel.value });
+    $('move-note').textContent = t('AgentOffice.RoomTab.Moved');
+  } catch (e) {
+    $('move-note').textContent = t('AgentOffice.RoomTab.MoveFailed', { error: e.message });
+  }
+});
+function selectedCoordinator() {
+  const agents = state.agents || [];
+  const a = agents.find(x => x.id === selectedId);
+  return a && (a.kind === 'claude' ? a : agents.find(c => c.id === a.parent));
+}
+$('stop-btn').addEventListener('click', async () => {
+  const c = selectedCoordinator();
+  if (!c || isOtherCli(c)) return;
+  $('stop-btn').disabled = true;
+  try { await postJson('/session/stop', { id: c.id }); }
+  catch (e) { $('action-note').textContent = t('AgentOffice.Actions.StopFailed', { error: e.message }); }
+});
+$('kill-btn').addEventListener('click', async () => {
+  const c = selectedCoordinator();
+  if (!c || isOtherCli(c) || !confirm(t('AgentOffice.Actions.KillConfirm', { name: c.name, pid: c.pid }))) return;
+  $('kill-btn').disabled = true;
+  $('kill-btn').textContent = t('AgentOffice.Actions.Killing'); // can take ~10 s on a busy machine
+  try { await postJson('/session/kill', { id: c.id }); }
+  catch (e) { $('action-note').textContent = t('AgentOffice.Actions.KillFailed', { error: e.message }); }
+  finally { $('kill-btn').textContent = t('AgentOffice.Actions.Kill'); }
+});
+
+// New session dialog
+function fillNewDialog() {
+  // D:\Brainstorm is listed first and picked by default every time the dialog opens.
+  const isHome = r => r.toLowerCase() === 'd:\\brainstorm';
+  const roots = [...(state.roots || [])].sort((x, y) => isHome(y) - isHome(x));
+  const dirSel = $('new-dir');
+  dirSel.replaceChildren(...roots.map(r => Object.assign(document.createElement('option'), { value: r, textContent: r })));
+  dirSel.value = roots.find(isHome) || roots[0] || '';
+  // Resumable: sessions that left the office, then the ones still here.
+  const live = (state.agents || []).filter(a => a.kind === 'claude' && !isOtherCli(a) && a.sessionId && a.cwd)
+    .map(a => ({ sessionId: a.sessionId, name: a.name, cwd: a.cwd, live: true }));
+  const items = [...(state.recentSessions || []), ...live];
+  $('new-resume').replaceChildren(...items.map(r => Object.assign(document.createElement('option'), {
+    value: r.sessionId,
+    textContent: `${r.name} · ${r.cwd}${r.live ? t('AgentOffice.NewSession.LiveSuffix') : ''}`,
+  })));
+  $('new-mode').querySelector('option[value="resume"]').disabled = !items.length;
+}
+function syncNewMode() {
+  const resume = $('new-mode').value === 'resume';
+  $('new-dir-wrap').hidden = resume;
+  $('new-resume-wrap').hidden = !resume;
+}
+$('new-mode').addEventListener('change', syncNewMode);
+$('new-open').addEventListener('click', () => {
+  fillNewDialog();
+  syncNewMode();
+  $('new-note').textContent = t('AgentOffice.NewSession.Note');
+  $('new-dialog').showModal();
+});
+$('new-form').addEventListener('submit', async e => {
+  if (e.submitter && e.submitter.value === 'cancel') return; // closes the dialog
+  e.preventDefault();
+  const resume = $('new-mode').value === 'resume';
+  const body = { prompt: $('new-prompt').value.trim() };
+  if (resume) body.resume = $('new-resume').value; else body.dir = $('new-dir').value;
+  $('new-submit').disabled = true;
+  try {
+    const r = await postJson('/session/new', body);
+    $('new-prompt').value = '';
+    $('new-dialog').close();
+    $('action-note').textContent = t('AgentOffice.NewSession.Opened', { dir: r.dir });
+  } catch (err) {
+    $('new-note').textContent = t('AgentOffice.NewSession.OpenFailed', { error: err.message });
+  } finally {
+    $('new-submit').disabled = false;
+  }
+});
+
+$('cost-refresh').addEventListener('click', async () => {
+  $('cost-refresh').classList.add('spin');
+  try { await postJson('/cost/refresh'); } catch { $('cost-refresh').classList.remove('spin'); }
+});
+
+function logItem(e) {
+  const li = document.createElement('li');
+  const kind = logKind(e);
+  li.className = `${e.status || ''} ${kind}`;
+  const time = document.createElement('time');
+  time.textContent = `[${new Date(e.t).toLocaleTimeString(i18nLocale(), { hour12: false })}]`;
+  const mark = Object.assign(document.createElement('b'), { className: 'mark', textContent: kind === 'shell' ? '$' : '›' });
+  li.append(time, ' ', mark, document.createTextNode(` ${keyedText(e)}`));
+  return li;
+}
+
+// ---------- session rename ----------
+$('rename-btn').addEventListener('click', () => {
+  const a = (state.agents || []).find(x => x.id === selectedId);
+  if (!a || a.kind !== 'claude') return;
+  renaming = a.id;
+  $('rename-input').value = a.name;
+  $('rename-note').hidden = true;
+  renderAll();
+  $('rename-input').focus();
+  $('rename-input').select();
+});
+$('rename-cancel').addEventListener('click', () => { renaming = null; renderAll(); });
+$('rename-input').addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); renaming = null; renderAll(); } });
+$('rename-row').addEventListener('submit', async e => {
+  e.preventDefault();
+  const id = renaming;
+  if (!id) return;
+  $('rename-save').disabled = true;
+  try {
+    await postJson('/session/rename', { id, name: $('rename-input').value });
+    if (renaming === id) renaming = null;
+    renderAll();
+  } catch (err) {
+    $('rename-note').hidden = false;
+    $('rename-note').textContent = t('AgentOffice.Detail.RenameFailed', { error: err.message });
+  } finally {
+    $('rename-save').disabled = false;
+  }
+});
+
+// ---------- Log tab ----------
+$('log-filter').addEventListener('click', e => {
+  const b = e.target.closest('button[data-filter]');
+  if (!b) return;
+  logFilter = b.dataset.filter;
+  renderAll();
+});
+$('log-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const c = selectedCoordinator();
+  const text = $('log-input').value.trim();
+  if (!c || isOtherCli(c) || !text) return;
+  $('log-send').disabled = true;
+  try {
+    const r = await postJson('/session/message', { id: c.id, text });
+    $('log-input').value = '';
+    logNote = { text: sentNote(r), until: Date.now() + 15000 };
+  } catch (err) {
+    logNote = { text: t('AgentOffice.Send.Failed', { error: err.message }), until: Date.now() + 15000 };
+  }
+  renderAll();
+});
+
+// ---------- chat with a coordinator (live in the office or recently closed) ----------
+$('chat-open').addEventListener('click', () => { const c = selectedCoordinator(); if (c) openChat(c.id); });
+
+// idOrSession: an agent id (a subagent opens its coordinator) or a session id.
+function openChat(idOrSession) {
+  const agents = state.agents || [];
+  const a = agents.find(x => x.id === idOrSession);
+  const c = a ? (a.kind === 'claude' ? a : agents.find(x => x.id === a.parent))
+    : agents.find(x => x.kind === 'claude' && x.sessionId === idOrSession);
+  if (isOtherCli(c)) return;
+  const sessionId = c ? c.sessionId : idOrSession;
+  if (!sessionId) return;
+  chat = { sessionId, replyT: c && c.reply ? c.reply.t : 0, hadNew: isNewReply(c), messages: [], sent: [], inbox: [], loading: true, error: null, note: null };
+  markChatSeen(sessionId);
+  $('chat-input').value = '';
+  renderChat();
+  renderChatMessages();
+  if (!$('chat-dialog').open) $('chat-dialog').showModal();
+  $('chat-input').focus();
+  loadChat();
+  scheduleRender(); // clears the "Có tin mới" badge
+}
+
+async function loadChat() {
+  const sid = chat && chat.sessionId;
+  if (!sid) return;
+  try {
+    const r = await getJson(`/session/messages?id=${encodeURIComponent(sid)}`);
+    if (!chat || chat.sessionId !== sid) return;
+    chat.messages = Array.isArray(r.messages) ? r.messages : [];
+    chat.error = null;
+    // Messages sent from here show until the transcript has them.
+    const last = chat.messages.length ? chat.messages[chat.messages.length - 1].t || 0 : 0;
+    chat.sent = chat.sent.filter(m => m.t > last);
+  } catch (err) {
+    if (chat && chat.sessionId === sid) chat.error = err.message;
+  } finally {
+    if (chat && chat.sessionId === sid) { chat.loading = false; renderChatMessages(); }
+  }
+  loadInbox();
+}
+
+// Messages sent to the open session and where each one is. Polled while one is still on its way.
+// A message this page sent that the server no longer knows was lost when the server restarted.
+let inboxTimer = null;
+async function loadInbox() {
+  clearTimeout(inboxTimer);
+  const sid = chat && chat.sessionId;
+  if (!sid || !state.inboxEnabled) return;
+  try {
+    const r = await getJson(`/session/inbox?id=${encodeURIComponent(sid)}`);
+    if (!chat || chat.sessionId !== sid) return;
+    const list = Array.isArray(r.messages) ? r.messages : [];
+    const known = new Set(list.map(m => m.id));
+    // Gone from the server before reaching an end: the server restarted (the inbox is RAM only).
+    const lost = chat.inbox.filter(m => !known.has(m.id) && (m.status === 'lost' || !INBOX_FINAL.has(m.status)))
+      .map(m => ({ ...m, status: 'lost' }));
+    chat.inbox = [...list, ...lost].sort((a, b) => a.t - b.t);
+    renderChatMessages();
+  } catch { /* the chat history error line already tells */ }
+  if (chat && chat.sessionId === sid && chat.inbox.some(m => !INBOX_FINAL.has(m.status))) {
+    inboxTimer = setTimeout(loadInbox, 3000);
+  }
+}
+
+function chatSessionInfo() {
+  const agents = state.agents || [];
+  const live = agents.find(a => a.kind === 'claude' && a.sessionId === chat.sessionId) || null;
+  const recent = live ? null : (state.recentSessions || []).find(r => r.sessionId === chat.sessionId) || null;
+  return { live, recent, agents };
+}
+
+// Header, status line and whether Gửi is allowed; called on every render while the dialog is open.
+function renderChat() {
+  if (!chat) return;
+  const { live, recent, agents } = chatSessionInfo();
+  const name = live ? live.name : recent ? recent.name : t('AgentOffice.Chat.SessionFallback');
+  $('chat-avatar').src = spriteUrl(charOf({ kind: 'claude', sessionId: chat.sessionId }), 'talk');
+  setText($('chat-title'), live
+    ? t('AgentOffice.Chat.TitleLive', { name, where: live.dept !== null && live.dept !== undefined ? `P${live.dept + 1}` : t('AgentOffice.Room.Hall') })
+    : t('AgentOffice.Chat.TitleLeft', { name }));
+  const sub = $('chat-sub');
+  if (live) {
+    const st = stateOf(live, false);
+    setText(sub, t('AgentOffice.Chat.Online', { state: st.label }) + (chat.hadNew ? t('AgentOffice.Chat.NewReplySuffix') : ''));
+    sub.className = `mono tone-${st.tone}`;
+  } else {
+    setText(sub, t(recent ? 'AgentOffice.Chat.Closed' : 'AgentOffice.Chat.NoInfo'));
+    sub.className = 'mono tone-gray';
+  }
+  const block = sendBlocked(live, agents) ? busyText() : !live && !recent ? t('AgentOffice.Chat.NoSession') : null;
+  $('chat-send').disabled = !!block || chat.sending;
+  setText($('chat-note'), chat.note || block || sendHint(live));
+  // The number of waiting messages changed (sent from the Log tab, handed over, gone): reload them.
+  const waiting = live ? live.inboxCount || 0 : 0;
+  if (waiting !== chat.inboxCount) {
+    chat.inboxCount = waiting;
+    if (!chat.loading) loadInbox();
+  }
+  // A new reply arrived while the dialog is open: reload the conversation.
+  const replyT = live && live.reply ? live.reply.t : 0;
+  if (replyT && replyT !== chat.replyT && !chat.loading) {
+    chat.replyT = replyT;
+    markChatSeen(chat.sessionId);
+    loadChat();
+  }
+}
+
+function renderChatMessages() {
+  if (!chat) return;
+  const { live, recent } = chatSessionInfo();
+  const name = live ? live.name : recent ? recent.name : t('AgentOffice.Chat.Coordinator');
+  const box = $('chat-messages');
+  // A message from the inbox also shows up in the transcript once Claude Code writes it there
+  // (socket delivery): the inbox row, with its status, is the one kept.
+  const inboxIds = new Set(chat.inbox.map(m => m.id));
+  const fromInbox = m => m.role === 'user' && /AgentOffice[^#]{0,40}\(#([a-f0-9]{8})\)/.test(m.text)
+    && inboxIds.has(m.text.match(/AgentOffice[^#]{0,40}\(#([a-f0-9]{8})\)/)[1]);
+  const inboxRows = chat.inbox.map(m => ({ role: 'user', text: m.text, t: m.t, inbox: m }));
+  const all = [...chat.messages.filter(m => !fromInbox(m)), ...inboxRows, ...chat.sent].sort((a, b) => (a.t || 0) - (b.t || 0));
+  const row = m => {
+    const wrap = document.createElement('div');
+    const waiting = m.pending || (m.inbox && !INBOX_FINAL.has(m.inbox.status));
+    wrap.className = `msg ${m.role === 'user' ? 'me' : 'them'}${waiting ? ' pending' : ''}`;
+    const body = Object.assign(document.createElement('div'), { className: 'msg-body', textContent: m.text });
+    const meta = Object.assign(document.createElement('span'), { className: 'msg-meta mono' });
+    const status = m.inbox ? ` · #${m.inbox.id} · ${t(INBOX_STATUS[m.inbox.status], null, m.inbox.status)}`
+      + (m.inbox.status === 'queued' && live && live.status !== 'working' && !live.inboxSocket ? t('AgentOffice.Chat.IdleWait') : '')
+      : m.pending ? t('AgentOffice.Chat.PendingOpen') : '';
+    meta.textContent = `${m.role === 'user' ? t('AgentOffice.Chat.You') : name}${m.t ? ` · ${hhmm(m.t)}` : ''}${status}`;
+    wrap.append(body, meta);
+    if (m.inbox && m.inbox.status === 'resume') {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn link-btn', textContent: t('AgentOffice.Chat.Reopen') });
+      b.title = t('AgentOffice.Chat.ReopenTitle');
+      b.addEventListener('click', () => reopenWith(m.inbox.id));
+      wrap.append(b);
+    }
+    return wrap;
+  };
+  const note = text => Object.assign(document.createElement('div'), { className: 'muted small center-text', textContent: text });
+  box.replaceChildren(...(chat.loading && !all.length ? [note(t('AgentOffice.Common.Loading'))]
+    : chat.error ? [note(t('AgentOffice.Chat.LoadFailed', { error: chat.error })), ...all.map(row)]
+    : all.length ? all.map(row) : [note(t('AgentOffice.Chat.Empty'))]));
+  box.scrollTop = box.scrollHeight;
+}
+
+// A message the server marked "resume" (session closed or silent): reopen the session with it.
+async function reopenWith(inboxId) {
+  if (!chat) return;
+  const sid = chat.sessionId;
+  try {
+    await postJson('/session/message', { id: sid, reopen: inboxId });
+    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Send.Reopened');
+  } catch (err) {
+    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Chat.ReopenFailed', { error: err.message });
+  }
+  if (chat && chat.sessionId === sid) { renderChat(); loadInbox(); }
+}
+
+function closeChat() { if ($('chat-dialog').open) $('chat-dialog').close(); }
+$('chat-dialog').addEventListener('close', () => { chat = null; clearTimeout(inboxTimer); });
+$('chat-close').addEventListener('click', closeChat);
+$('chat-dialog').addEventListener('click', e => { if (e.target === $('chat-dialog')) closeChat(); }); // backdrop
+document.querySelectorAll('.chat-quick button[data-quick]').forEach(b => b.addEventListener('click', () => {
+  $('chat-input').value = b.dataset.quick;
+  $('chat-input').focus();
+}));
+$('chat-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!chat) return;
+  const text = $('chat-input').value.trim();
+  if (!text) return;
+  const sid = chat.sessionId;
+  chat.sending = true;
+  chat.note = null;
+  renderChat();
+  try {
+    const r = await postJson('/session/message', { id: sid, text });
+    if (!chat || chat.sessionId !== sid) return;
+    if (r.queued) chat.inbox.push({ id: r.id, t: Date.now(), text, status: r.via === 'socket' ? 'issued' : 'queued', via: r.via });
+    else chat.sent.push({ role: 'user', text, t: Date.now(), pending: true });
+    chat.note = sentNote(r);
+    $('chat-input').value = '';
+    renderChatMessages();
+    if (r.queued) loadInbox();
+  } catch (err) {
+    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Send.Failed', { error: err.message });
+  } finally {
+    if (chat && chat.sessionId === sid) { chat.sending = false; renderChat(); }
+  }
+});
+$('chat-input').addEventListener('input', () => { if (chat && chat.note) { chat.note = null; renderChat(); } });
+$('new-chat').addEventListener('click', () => {
+  const sid = $('new-resume').value;
+  if (!sid) return;
+  $('new-dialog').close();
+  openChat(sid);
+});
+
+function renderAll() {
+  const agents = state.agents || [];
+  sched = schedInfo();
+  const lounge = loungeSeats(agents);
+  const states = new Map(agents.map(a => [a.id, stateOf(a, lounge.has(a.id))]));
+  if (selectedId && selectedId !== SCHED_ID && !agents.some(a => a.id === selectedId)) selectedId = null;
+  if (!selectedId && agents.length) selectedId = agents[0].id;
+  renderHeader(agents, states);
+  renderSidebar(agents, lounge, states);
+  renderMap(agents, lounge, states);
+  renderDetail(agents, lounge, states);
+  renderChat();
+}
+
+// Live updates render at most every 300 ms, and not at all while a dropdown is open: changing
+// the page under an open native <select> makes it slow to open or closes it.
+let renderTimer = null, lastRender = 0;
+const selectOpen = () => document.activeElement && document.activeElement.tagName === 'SELECT';
+function scheduleRender() {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    if (selectOpen()) return; // the blur/change handler below renders afterwards
+    lastRender = Date.now();
+    renderAll();
+  }, Math.max(0, 300 - (Date.now() - lastRender)));
+}
+document.addEventListener('focusout', e => { if (e.target.tagName === 'SELECT') scheduleRender(); });
+
+// =====================================================================
+// Controls, fitting, live updates
+// =====================================================================
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  activeTab = b.dataset.tab;
+  renderAll();
+  if (activeTab === 'log') $('d-log').scrollTop = $('d-log').scrollHeight; // newest line in view
+}));
+$('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });
+$('toggle-right').addEventListener('click', () => { $('layout').classList.toggle('no-right'); fit(); });
+
+function fit() {
+  const c = $('center');
+  const s = Math.max(0.35, Math.min(1.2, (c.clientWidth - 24) / W, (c.clientHeight - 24) / H));
+  $('office').style.transform = `scale(${s})`;
+  $('stage').style.width = `${W * s}px`;
+  $('stage').style.height = `${H * s}px`;
+}
+window.addEventListener('resize', fit);
+fit();
+
+// ?snapshot renders the state once without a live connection (for headless screenshots).
+function connect() {
+  const conn = $('conn');
+  if (new URLSearchParams(location.search).has('snapshot')) {
+    fetch('/state').then(r => r.json()).then(s => { state = s; renderAll(); });
+    return;
+  }
+  const es = new EventSource('/events');
+  es.onopen = () => { conn.textContent = t('AgentOffice.Conn.Live'); conn.className = 'conn on'; connected = true; scheduleRender(); };
+  es.onmessage = e => { state = JSON.parse(e.data); scheduleRender(); };
+  es.onerror = () => { conn.textContent = t('AgentOffice.Conn.Offline'); conn.className = 'conn off'; connected = false; scheduleRender(); };
+}
+connect();

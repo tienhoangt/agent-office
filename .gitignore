@@ -1,0 +1,11 @@
+# Dependencies and runtime state (tasks, sources, watcher state are per machine)
+node_modules/
+data/
+*.log
+
+# Local tool state, not part of the project
+.claude/settings.local.json
+Microsoft/
+
+# Reference file kept next to the repo by its owner, not project code
+p.rs
