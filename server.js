@@ -58,7 +58,8 @@ const MIME = {
 // ---------- transcript info: session title, model, token usage ----------
 // Read off the hook path (lib/transcript-scan.js): events only enqueue a transcript, a background
 // tick reads at most SCAN_BUDGET_BYTES in total, and agents show what has been read so far.
-const { createScanQueue, messageText, short, OUTPUT_WINDOW_MS } = require('./lib/transcript-scan');
+const { createScanQueue, short, OUTPUT_WINDOW_MS } = require('./lib/transcript-scan');
+const { chatTurn, CHAT_TEXT_CHARS } = require('./lib/transcript');
 const { ASYNC_EVENTS } = require('./lib/hook-manifest');
 const { ATTENTION_EVENTS, notificationKind, toolKey, endsAttention } = require('./lib/attention');
 const hookAuth = require('./lib/hook-auth');
@@ -69,7 +70,8 @@ const platformProcess = require('./lib/platform-process');
 const { msg, isMsg, roomArg, labelError, errorMsg, keyed } = require('./lib/labels');
 const { sessionsToRemove } = require('./lib/session-liveness');
 const { sessionKey, parseSessionKey, isSessionKey } = require('./lib/session-key');
-const { createHistory, loadOfficeState, createStateSaver } = require('./lib/history');
+const { createHistory, loadOfficeState, createStateSaver, dayFormatter } = require('./lib/history');
+const { createWorkerPool, createSessionIndex } = require('./lib/session-index');
 const SERVER_STARTED_AT = Date.now();
 // Setup (lib/setup.js): data/office-config.json, read again whenever the file changes (the CLI writes
 // it directly). Precedence everywhere: environment variable > config > the old default.
@@ -148,7 +150,6 @@ function resetPerf() {
   for (const k of ['handleMs', 'hookRoundTripMs', 'scanMs']) perf[k].reset();
 }
 const CHAT_TURNS = 30;              // turns returned by /session/messages
-const CHAT_TEXT_CHARS = 2000;       // per turn
 const CHAT_SCAN_MAX_BYTES = 32 * 1024 * 1024; // read at most this much of a transcript tail
 // Transcripts the hook may point at. CLAUDE_OFFICE_PROJECTS_DIR replaces it (tests only).
 const PROJECTS_DIR = path.resolve(process.env.CLAUDE_OFFICE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects'));
@@ -206,22 +207,6 @@ function readChatTurns(file, limit = CHAT_TURNS) {
     if (fd !== undefined) fs.closeSync(fd);
   }
   return out.reverse().map(({ role, text, t }) => ({ role, text, t }));
-}
-
-// Lines Claude Code writes for the user that are not something the user typed.
-const NOT_TYPED = /^\s*(<command-|<local-command-|<system-reminder>|<bash-|<task-notification>|Caveat:|\[Request interrupted)/;
-
-function chatTurn(line) {
-  if (!line || !(line.includes('"type":"user"') || line.includes('"type":"assistant"'))) return null;
-  let obj;
-  try { obj = JSON.parse(line); } catch { return null; }
-  if ((obj.type !== 'user' && obj.type !== 'assistant') || obj.isSidechain || obj.isMeta || obj.isCompactSummary) return null;
-  const m = obj.message || {};
-  if (obj.type === 'assistant' && m.model === '<synthetic>') return null;
-  if (obj.type === 'user' && Array.isArray(m.content) && m.content.some(b => b && b.type === 'tool_result')) return null;
-  const text = messageText(m.content).trim();
-  if (!text || (obj.type === 'user' && NOT_TYPED.test(text))) return null;
-  return { role: obj.type, text: text.slice(0, CHAT_TEXT_CHARS), t: Date.parse(obj.timestamp) || null, id: obj.type === 'assistant' ? m.id : null };
 }
 
 // ---------- session names chosen on the page (data/names.json, keyed by session id) ----------
@@ -2124,6 +2109,8 @@ function chatSession(id) {
   const key = raw ? claudeId(id) : isSessionKey(id) ? id : null;
   const r = key && findLeft(key);
   if (r) return pick(requireClaude(r), null);
+  const indexed = key && indexedSession(key);
+  if (indexed) return indexed;
   throw labelError('AgentOffice.Error.SessionNotFound');
 }
 
@@ -2142,6 +2129,7 @@ async function resumeSession(s, prompt, { processGone = false } = {}) {
   }
   if (!UUID.test(s.sessionId)) throw labelError('AgentOffice.Error.BadSessionId');
   checkSessionRoot(s);
+  if (s.indexOnly) await checkIndexedQuiet(s);
   if (now() - (lastResumeAt.get(s.sessionKey) || 0) < RESEND_GUARD_MS) {
     throw labelError('AgentOffice.Error.JustReopened');
   }
@@ -2595,7 +2583,137 @@ function searchSessions({ q = '', limit = 100 } = {}) {
     .sort((x, y) => (y.present - x.present) || ((y.lastAt || 0) - (x.lastAt || 0))).slice(0, max);
 }
 
-const HISTORY_GETS = new Map([['/session/timeline', sessionTimeline], ['/log/history', logHistory], ['/session/left', leftSessionsPage]]);
+// ---------- session and transcript search (lib/session-index.js, lib/search-worker.js) ----------
+// Every transcript under PROJECTS_DIR is indexed, also sessions the office never saw. The index
+// scan and each text search run in worker threads (at most 2 at a time), never on the event loop.
+// Results are as sensitive as the chat history: page token, and never in the snapshot.
+const searchPool = createWorkerPool({ max: 2 });
+const sessionIndex = createSessionIndex({ projectsDir: PROJECTS_DIR, file: path.join(DATA_DIR, 'session-index.json'), pool: searchPool });
+const SEARCH_Q_MIN = 2;
+const SEARCH_Q_MAX = 200;
+const SEARCH_SESSIONS_MAX = 50;
+const SEARCH_TEXT_MAX = 100;
+const SEARCH_TEXT_MS = 10000;
+const SEARCH_TEXT_DAYS = 30;          // default date range of the text search
+const INDEX_FRESH_MS = 10000;         // older than this, a search rescans first (only what changed is read)
+const INDEX_REOPEN_QUIET_MS = 10 * 60000; // an index-only session reopens only after this long unchanged
+const officeDay = dayFormatter(OFFICE_TZ);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+// A local Claude session known only from the index: chat and reopen need its transcript under
+// PROJECTS_DIR and its folder inside an allowed root. Reopen also waits for a quiet transcript
+// (checkIndexedQuiet): the office does not know its process.
+function indexedSession(key) {
+  const k = parseSessionKey(key);
+  const e = k && isLocalClaude(k) ? sessionIndex.get(k.sessionId) : null;
+  const transcript = e && transcriptPath(e.transcript);
+  if (!transcript || !e.cwd || !underAllowedRoot(e.cwd)) return null;
+  return { live: null, sessionKey: key, sessionId: e.sessionId, provider: 'claude', machine: 'local', name: indexedName(e),
+    cwd: e.cwd, pid: null, pidCreated: null, transcript, indexOnly: true };
+}
+
+async function checkIndexedQuiet(s) {
+  let st;
+  try { st = await fs.promises.stat(s.transcript); } catch { throw labelError('AgentOffice.Error.TranscriptUnreadable'); }
+  if (now() - st.mtimeMs < INDEX_REOPEN_QUIET_MS) throw labelError('AgentOffice.Error.SessionMaybeOpen');
+}
+
+const indexedName = e => names.get(e.sessionId) || e.title || (e.cwd ? path.win32.basename(e.cwd) : null) || e.sessionId;
+
+// How a search result can be opened. live: in the office now; known: the office saw it (left list
+// or history), so the usual reopen checks apply; else index-only: reopen after 10 quiet minutes.
+function indexedView(e) {
+  const sessionKey = claudeId(e.sessionId);
+  const live = agents.get(sessionKey);
+  const known = !live && !!findLeft(sessionKey);
+  const allowed = !!e.cwd && underAllowedRoot(e.cwd) && !!transcriptPath(e.transcript);
+  const maybeOpen = !live && !known && now() - e.mtime < INDEX_REOPEN_QUIET_MS;
+  return {
+    sessionKey, sessionId: e.sessionId, name: live ? live.name : indexedName(e), cwd: e.cwd || null,
+    startedAt: e.startedAt, lastAt: e.lastAt, live: !!live,
+    canChat: !!live || known || allowed,
+    canReopen: !live && allowed && UUID.test(e.sessionId) && !maybeOpen,
+    maybeOpen,
+  };
+}
+
+// from/to: YYYY-MM-DD days in the office time zone (inclusive). cwd: part of the folder path.
+function searchFilters(params, defaultDays) {
+  const day = name => {
+    const v = params.get(name);
+    if (!v) return null;
+    if (!DAY.test(v)) throw labelError('AgentOffice.Error.SearchBadDate');
+    return v;
+  };
+  const from = day('from') || (defaultDays ? officeDay(now() - defaultDays * 86400000) : null);
+  const to = day('to');
+  const cwd = (params.get('cwd') || '').trim().toLowerCase().slice(0, 260);
+  const match = e => (!from || officeDay(e.lastAt) >= from) && (!to || officeDay(e.startedAt) <= to)
+    && (!cwd || (e.cwd || '').toLowerCase().includes(cwd));
+  return { from, to, cwd, match };
+}
+
+function searchQuery(params, min) {
+  const q = (params.get('q') || '').trim();
+  if (q.length < min || q.length > SEARCH_Q_MAX) throw labelError('AgentOffice.Error.SearchQueryLength', { min: SEARCH_Q_MIN, max: SEARCH_Q_MAX });
+  return q;
+}
+
+async function freshIndex() {
+  await sessionIndex.ready();
+  if (now() - sessionIndex.status().scannedAt > INDEX_FRESH_MS) await sessionIndex.refresh();
+}
+
+// GET /search/sessions?q=&from=&to=&cwd= : sessions by name, title, first prompt or folder, newest
+// first, at most 50. q may be empty (filters only).
+async function searchIndexedSessions(params) {
+  const q = searchQuery(params, 0).toLowerCase();
+  const { from, to, match } = searchFilters(params, 0);
+  await freshIndex();
+  const hits = sessionIndex.list().filter(e => match(e)
+    && (!q || [names.get(e.sessionId), e.title, e.firstPrompt, e.cwd].some(v => v && v.toLowerCase().includes(q))));
+  hits.sort((x, y) => (y.lastAt || 0) - (x.lastAt || 0));
+  return {
+    from, to, total: hits.length, ...pickIndexStatus(),
+    results: hits.slice(0, SEARCH_SESSIONS_MAX).map(e => ({ ...indexedView(e), title: e.title || null, firstPrompt: e.firstPrompt || null })),
+  };
+}
+
+// GET /search/text?q=&from=&to=&cwd=&tab=&requestId= : chat turns containing q (plain text, any
+// case) in the sessions of the date range (default: the last 30 days). A newer request of the same
+// tab cancels this one ({ cancelled: true }). partial: stopped by the 10 s limit.
+async function searchTranscripts(params) {
+  const q = searchQuery(params, SEARCH_Q_MIN);
+  const { from, to, match } = searchFilters(params, SEARCH_TEXT_DAYS);
+  const tab = /^[\w-]{1,64}$/.test(params.get('tab') || '') ? params.get('tab') : null;
+  const requestId = /^[\w-]{1,64}$/.test(params.get('requestId') || '') ? params.get('requestId') : null;
+  await freshIndex();
+  const files = sessionIndex.list().filter(e => match(e) && transcriptPath(e.transcript))
+    .sort((x, y) => (y.lastAt || 0) - (x.lastAt || 0))
+    .map(e => ({ sessionId: e.sessionId, transcript: e.transcript }));
+  let r;
+  try {
+    r = await searchPool.run({ type: 'text', files, q, from, to, timeZone: OFFICE_TZ, max: SEARCH_TEXT_MAX, timeoutMs: SEARCH_TEXT_MS }, { tab });
+  } catch (e) {
+    if (e.cancelled) return { requestId, cancelled: true, results: [] };
+    if (e.busy) throw labelError('AgentOffice.Error.SearchBusy');
+    console.error('text search failed:', e.message);
+    throw labelError('AgentOffice.Error.SearchFailed');
+  }
+  const sessions = {};
+  for (const hit of r.results) {
+    if (!sessions[hit.sessionId]) {
+      const e = sessionIndex.get(hit.sessionId);
+      if (e) sessions[hit.sessionId] = indexedView(e);
+    }
+  }
+  return { requestId, q, from, to, partial: r.partial, scanned: r.scanned, files: files.length, results: r.results, sessions };
+}
+
+const pickIndexStatus = () => { const s = sessionIndex.status(); return { indexing: s.indexing, indexed: s.sessions }; };
+
+const HISTORY_GETS = new Map([['/session/timeline', sessionTimeline], ['/log/history', logHistory], ['/session/left', leftSessionsPage],
+  ['/search/sessions', searchIndexedSessions], ['/search/text', searchTranscripts]]);
 
 // Buffered history lines and the saved state reach the disk before the process ends.
 function flushToDisk() {
@@ -2607,6 +2725,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { flushToDisk(); 
 process.on('beforeExit', flushToDisk);
 
 restoreOffice();
+inBackground('session index', sessionIndex.start());
 if (history.enabled) {
   inBackground('history index', history.loadLeftIndex());
   inBackground('history prune', history.prune());

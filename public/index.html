@@ -107,6 +107,9 @@
       <a class="view" href="/settings.html" title="Thiết lập" data-i18n-title="AgentOffice.Nav.Settings"><i aria-hidden="true">⚙</i><span class="v-label" data-i18n="AgentOffice.Nav.Settings">Thiết lập</span></a>
     </nav>
     <nav class="chips" id="chips" aria-label="Lọc agent theo trạng thái" data-i18n-aria-label="AgentOffice.Header.FilterLabel"></nav>
+    <form class="search-box" id="search-form" role="search">
+      <input id="search-input" type="search" maxlength="200" autocomplete="off" placeholder="Tìm phiên, nội dung chat… (/)" aria-label="Tìm phiên và nội dung chat" data-i18n-placeholder="AgentOffice.Search.Placeholder" data-i18n-aria-label="AgentOffice.Search.Label">
+    </form>
     <div class="usage" id="usage">
       <span class="usage-label" id="usage-label" data-i18n="AgentOffice.Usage.Label">Hạn mức</span>
       <span class="mono" id="usage-text">—</span>
@@ -323,6 +326,24 @@
         <button class="btn" id="char-clear" type="button" data-i18n="AgentOffice.Appearance.Clear">Bỏ gán</button>
       </div>
     </div>
+  </dialog>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <div class="chat-head">
+      <div class="chat-head-text"><h3 id="search-title" data-i18n="AgentOffice.Search.Title">Tìm phiên và nội dung chat</h3></div>
+      <button class="icon-btn" id="search-close" type="button" aria-label="Đóng hộp thoại tìm kiếm" data-i18n-aria-label="AgentOffice.Search.Close">✕</button>
+    </div>
+    <form class="search-filters" id="search-filters">
+      <input id="search-q" type="search" maxlength="200" autocomplete="off" placeholder="Tên phiên, thư mục, nội dung…" aria-label="Từ khoá" data-i18n-placeholder="AgentOffice.Search.QueryPlaceholder" data-i18n-aria-label="AgentOffice.Search.Query">
+      <label class="mono"><span data-i18n="AgentOffice.Search.From">Từ ngày</span> <input id="search-from" type="date"></label>
+      <label class="mono"><span data-i18n="AgentOffice.Search.To">Đến ngày</span> <input id="search-to" type="date"></label>
+      <input id="search-cwd" type="text" maxlength="260" autocomplete="off" placeholder="Thư mục chứa…" aria-label="Thư mục chứa" data-i18n-placeholder="AgentOffice.Search.Cwd" data-i18n-aria-label="AgentOffice.Search.Cwd">
+    </form>
+    <div class="tabs search-tabs" id="search-tabs" role="tablist">
+      <button type="button" role="tab" class="active" aria-selected="true" data-tab="sessions" data-i18n="AgentOffice.Search.TabSessions">Phiên</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="text" data-i18n="AgentOffice.Search.TabText">Nội dung</button>
+    </div>
+    <div class="muted small search-status" id="search-status" role="status"></div>
+    <div class="search-results" id="search-results"></div>
   </dialog>
   <dialog id="chat-dialog" aria-labelledby="chat-title">
     <div class="chat-head">
