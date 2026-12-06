@@ -80,6 +80,8 @@ window.OFFICE_LOCALES.kiemhiep = {
   'AgentOffice.Nav.Tasks': 'Bảng truy nã',
   'AgentOffice.Nav.Sources': 'Mạng lưới mật thám',
   'AgentOffice.Room.Hall': 'Đại sảnh võ lâm',
+  'AgentOffice.Room.HallFrom': 'Đại sảnh · người của {room}',
+  'AgentOffice.Room.HallFromShort': 'Đại sảnh ({room})',
   'AgentOffice.Room.Lounge': 'Tịnh thất',
   'AgentOffice.Room.Info': 'Thám đường',
   'AgentOffice.Room.Empty': 'Vô nhân',

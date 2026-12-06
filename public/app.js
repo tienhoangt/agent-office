@@ -146,14 +146,32 @@ const ownerOf = (agents, k) => agents.find(c => c.kind === 'claude' && c.dept ==
 // A coordinator of another CLI (agy opened in its own terminal): watched only. Chat, resume, stop
 // and kill drive a claude process, so they are hidden here (the server refuses them too).
 const isOtherCli = a => !!a && a.kind === 'claude' && !!a.provider && a.provider !== 'claude';
+// Room of the coordinator a subagent (or gemini/agy call) works for, or null. A subagent sent to
+// the hall (no free desk, or the session has no room) still belongs to its coordinator's room.
+function homeDept(a, agents) {
+  if (a.kind === 'claude') return null;
+  const c = (agents || []).find(x => x.kind === 'claude' && x.sessionId === a.sessionId);
+  return c && Number.isInteger(c.dept) ? c.dept : null;
+}
+const inHallFrom = (a, agents, inLounge) => (!inLounge && deptIndex(a.room) === null ? homeDept(a, agents) : null);
 function roomLabel(a, agents, inLounge) {
   if (inLounge) return t('AgentOffice.Room.Lounge');
   const k = deptIndex(a.room);
-  if (k === null) return t('AgentOffice.Room.Hall');
+  if (k === null) {
+    const home = homeDept(a, agents);
+    if (home === null) return t('AgentOffice.Room.Hall');
+    const owner = ownerOf(agents, home);
+    return t('AgentOffice.Room.HallFrom', { room: `P${home + 1}${owner ? ` · ${owner.name}` : ''}` });
+  }
   const owner = ownerOf(agents, k);
   return `P${k + 1}${owner ? ` · ${owner.name}` : ''}`;
 }
-const roomShort = (a, inLounge) => (inLounge ? t('AgentOffice.Room.Lounge') : deptIndex(a.room) !== null ? `P${deptIndex(a.room) + 1}` : t('AgentOffice.Room.Hall'));
+function roomShort(a, inLounge) {
+  if (inLounge) return t('AgentOffice.Room.Lounge');
+  if (deptIndex(a.room) !== null) return `P${deptIndex(a.room) + 1}`;
+  const home = homeDept(a, state && state.agents);
+  return home === null ? t('AgentOffice.Room.Hall') : t('AgentOffice.Room.HallFromShort', { room: `P${home + 1}` });
+}
 
 // Short name for the map tag: last word of a subagent type, first 8 letters otherwise.
 function shortName(a) {
@@ -594,7 +612,8 @@ function renderMap(agents, lounge, states) {
     p.el.dataset.attn = st.attn || '';
     p.el.classList.toggle('selected', a.id === selectedId);
     p.el.classList.toggle('dim', !matchesFilter(a, st));
-    p.el.querySelector('.name').textContent = shortName(a);
+    const home = inHallFrom(a, agents, lounge.has(a.id));
+    p.el.querySelector('.name').textContent = home === null ? shortName(a) : `P${home + 1}·${shortName(a)}`;
     p.pillText.textContent = st.short;
     p.pill.hidden = !st.short && !st.emote;
     p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''} — ${st.label}`;

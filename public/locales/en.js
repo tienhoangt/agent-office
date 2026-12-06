@@ -80,6 +80,8 @@ window.OFFICE_LOCALES.en = {
   'AgentOffice.Nav.Tasks': 'Task board',
   'AgentOffice.Nav.Sources': 'Sources',
   'AgentOffice.Room.Hall': 'Hall',
+  'AgentOffice.Room.HallFrom': 'Hall · from {room}',
+  'AgentOffice.Room.HallFromShort': 'Hall ({room})',
   'AgentOffice.Room.Lounge': 'Lounge',
   'AgentOffice.Room.Info': 'Info room',
   'AgentOffice.Room.Empty': 'empty',

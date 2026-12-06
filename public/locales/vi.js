@@ -91,6 +91,8 @@ window.OFFICE_LOCALES.vi = {
 
   // Rooms and map
   'AgentOffice.Room.Hall': 'Hội trường',
+  'AgentOffice.Room.HallFrom': 'Hội trường · của {room}',
+  'AgentOffice.Room.HallFromShort': 'Hội trường ({room})',
   'AgentOffice.Room.Lounge': 'Phòng nghỉ',
   'AgentOffice.Room.Info': 'Phòng thông tin',
   'AgentOffice.Room.Empty': 'trống',
