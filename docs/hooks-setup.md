@@ -35,6 +35,19 @@ Claude Code chạy hook từ repo ở mỗi sự kiện, nên hook mới chạy 
 
 Trong cả hai trường hợp, office không nhận sự kiện nào cho tới khi khởi động lại server.
 
+## Chờ duyệt quyền, câu hỏi và thông báo
+
+`PermissionRequest` và `Notification` nằm trong danh sách hook, đăng ký `async`. Nếu settings của bạn được tạo trước khi có hai sự kiện này, hãy chạy lại `node lib/hook-manifest.js` và gộp thêm hai mục đó. Thiếu hai hook này thì office vẫn chạy như cũ, chỉ không có cờ "cần chú ý".
+
+- Office **chỉ quan sát**: hook không bao giờ trả allow/deny. Hook async nên hộp duyệt quyền không phải chờ office, và Claude Code bỏ qua output của nó.
+- `PermissionRequest` bật cờ "Chờ duyệt" ngay lúc Claude hỏi quyền, gắn cho subagent nếu payload có `agent_id`. Cờ tắt khi có sự kiện kế tiếp của cùng agent: `PostToolUse`/`PostToolUseFailure`, `PreToolUse` của lần gọi tool khác, `Stop`, `UserPromptSubmit`, `SubagentStop` hoặc `SessionEnd`. `PreToolUse` của chính lần gọi đó chạy trước `PermissionRequest`, nên không tắt cờ. Claude Code không có sự kiện "đã duyệt", nên sau 10 giây trang đổi nhãn thành "Đã duyệt?".
+- `Notification`: `permission_prompt` (đến sau khoảng 6 giây) giữ nguyên cờ chờ duyệt đã có; `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` bật "Chờ trả lời"; `idle_prompt` bật "Rảnh lâu"; `quota_*` bật "Hạn mức". Các loại khác chỉ ghi log. Cờ "Rảnh lâu" và "Hạn mức" tắt khi phiên có sự kiện mới.
+- Tool lỗi (trừ khi bị từ chối quyền hoặc bấm Esc) bật cờ lỗi, tắt khi có sự kiện mới hoặc sau 2 phút (`CLAUDE_OFFICE_ERROR_ATTENTION_MS`).
+- Sự kiện async đến muộn (bắt đầu trước sự kiện mới nhất của chính agent đó) bị bỏ qua, nên không bật lại cờ đã tắt.
+- Nội dung `message` của Notification (cắt còn 200 ký tự) không nằm trong `/state`, `/events` hay `/debug`. Trang đọc nó qua `GET /session/attention?id=<agent id>`, cần page token.
+- Thông báo trình duyệt: bấm "Bật thông báo" ở cột trái. Trang báo khi một agent chuyển sang chờ duyệt, chờ trả lời hoặc lỗi, và khi một điều phối xong việc; mỗi phiên tối đa một thông báo mỗi 30 giây. Nội dung chỉ có phòng, tên phiên và loại chờ, không có lệnh. Mở nhiều tab vẫn chỉ hiện một thông báo, vì các tab dùng cùng `tag`. Bấm vào thông báo thì trang được focus và chọn đúng agent.
+- Xem thử không cần Claude: `node scripts/simulate-events.cjs attention`.
+
 ## Khi phiên rời văn phòng
 
 Phiên Claude rời văn phòng khi có sự kiện `SessionEnd`. Đóng cửa sổ terminal (hoặc tiến trình claude bị kill, bị crash) thì không có `SessionEnd`; khi đó:
