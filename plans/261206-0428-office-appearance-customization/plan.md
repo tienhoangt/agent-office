@@ -41,6 +41,7 @@ Sprite gốc là bộ Kenney Toon (CC0): PNG 96×128, mỗi bộ 14 pose (`idle,
 | 3 | [Upload bộ nhân vật](./phase-03-upload-character-packs.md) | Pending |
 | 4 | [Theme văn phòng, tên và màu phòng ban](./phase-04-office-theme-and-rooms.md) | Pending |
 | 5 | [Xuất và nhập cả bộ giao diện thành một file](./phase-05-export-import-appearance.md) | Pending |
+| 6 | [Theme Kiếm hiệp có sẵn và công tắc bộ theme](./phase-06-wuxia-theme.md) | Done |
 
 ## Thứ tự và phụ thuộc
 
