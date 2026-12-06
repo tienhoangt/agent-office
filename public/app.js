@@ -1767,6 +1767,147 @@ $('new-chat').addEventListener('click', () => {
   openChat(picked.sessionKey, picked.live ? null : picked);
 });
 
+// ---------- search: sessions (index metadata) and chat text of every transcript ----------
+// Results are text from transcripts: they only ever go through textContent and DOM-built <mark>.
+const SEARCH_TAB_ID = window.crypto && crypto.randomUUID ? crypto.randomUUID() : `t${Date.now()}${Math.random().toString(36).slice(2)}`;
+const SEARCH_TEXT_MIN = 2;
+let searchTab = 'sessions';
+let searchSeq = 0;
+let searchTimer = null;
+
+function openSearch(q) {
+  $('search-q').value = q;
+  if (!$('search-dialog').open) $('search-dialog').showModal();
+  $('search-q').focus();
+  runSearch();
+}
+
+async function runSearch() {
+  clearTimeout(searchTimer);
+  const q = $('search-q').value.trim();
+  const tab = searchTab;
+  const rid = String(++searchSeq);
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  for (const [name, id] of [['from', 'search-from'], ['to', 'search-to'], ['cwd', 'search-cwd']]) {
+    const v = $(id).value.trim();
+    if (v) params.set(name, v);
+  }
+  if (tab === 'text') {
+    if (q.length < SEARCH_TEXT_MIN) {
+      setText($('search-status'), t('AgentOffice.Search.MinChars', { n: SEARCH_TEXT_MIN }));
+      $('search-results').replaceChildren();
+      return;
+    }
+    params.set('tab', SEARCH_TAB_ID); // a newer request of this tab cancels the older one on the server
+    params.set('requestId', rid);
+  }
+  setText($('search-status'), t('AgentOffice.Search.Searching'));
+  try {
+    const r = await getJson(`/search/${tab === 'text' ? 'text' : 'sessions'}?${params}`);
+    if (rid !== String(searchSeq) || r.cancelled) return;
+    renderSearch(tab, q, r);
+  } catch (err) {
+    if (rid === String(searchSeq)) setText($('search-status'), t('AgentOffice.Search.Failed', { error: err.message }));
+  }
+}
+
+const searchDate = ms => (ms ? new Date(ms).toLocaleString(i18nLocale(), { dateStyle: 'short', timeStyle: 'short', hour12: false }) : '—');
+
+function renderSearch(tab, q, r) {
+  const results = Array.isArray(r.results) ? r.results : [];
+  let rows;
+  if (tab === 'text') {
+    const sessions = r.sessions || {};
+    rows = results.filter(h => sessions[h.sessionId]).map(h => {
+      const s = sessions[h.sessionId];
+      const who = h.role === 'user' ? t('AgentOffice.Chat.You') : t('AgentOffice.Chat.Coordinator');
+      return searchRow(s, `${s.cwd || '—'} · ${searchDate(h.t)} · ${who}`, h.snippet, h.hit, h.cutStart, h.cutEnd);
+    });
+    setText($('search-status'), t('AgentOffice.Search.TextCount', { n: results.length, files: r.files || 0 })
+      + (r.partial ? t('AgentOffice.Search.Partial') : ''));
+  } else {
+    rows = results.map(s => {
+      const snippet = s.firstPrompt || s.title || '';
+      const at = q ? snippet.toLowerCase().indexOf(q.toLowerCase()) : -1;
+      return searchRow(s, `${s.cwd || '—'} · ${searchDate(s.lastAt)}`, snippet, at >= 0 ? [at, q.length] : null);
+    });
+    setText($('search-status'), t('AgentOffice.Search.SessionsCount', { n: results.length, total: r.total || 0 })
+      + (r.indexing ? t('AgentOffice.Search.Indexing') : ''));
+  }
+  $('search-results').replaceChildren(...(rows.length ? rows
+    : [Object.assign(document.createElement('div'), { className: 'muted small center-text', textContent: t('AgentOffice.Search.Empty') })]));
+}
+
+// One result: session name, folder and date, the snippet with the hit marked, and the buttons.
+function searchRow(s, meta, snippet, hit, cutStart = false, cutEnd = false) {
+  const row = Object.assign(document.createElement('div'), { className: 'search-row' });
+  const head = Object.assign(document.createElement('div'), { className: 'search-head' });
+  head.append(Object.assign(document.createElement('strong'), { textContent: s.name || s.sessionId }),
+    Object.assign(document.createElement('span'), { className: 'mono', textContent: meta }));
+  row.append(head);
+  if (snippet) {
+    const p = Object.assign(document.createElement('p'), { className: 'search-snippet' });
+    const [at, len] = hit && hit[0] >= 0 && hit[0] + hit[1] <= snippet.length ? hit : [-1, 0];
+    if (cutStart) p.append('…');
+    if (at < 0) p.append(snippet);
+    else p.append(snippet.slice(0, at), Object.assign(document.createElement('mark'), { textContent: snippet.slice(at, at + len) }), snippet.slice(at + len));
+    if (cutEnd) p.append('…');
+    row.append(p);
+  }
+  const actions = Object.assign(document.createElement('div'), { className: 'search-actions' });
+  const chatBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('AgentOffice.Search.OpenChat') });
+  chatBtn.disabled = !s.canChat;
+  if (!s.canChat) chatBtn.title = t('AgentOffice.Search.NotAllowed');
+  chatBtn.addEventListener('click', () => openChat(s.sessionKey, s.live ? null : { sessionKey: s.sessionKey, sessionId: s.sessionId, name: s.name, cwd: s.cwd }));
+  const reopenBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('AgentOffice.Search.Reopen') });
+  reopenBtn.disabled = !s.canReopen;
+  if (!s.canReopen) reopenBtn.title = t(s.live ? 'AgentOffice.Search.ReopenLive' : s.maybeOpen ? 'AgentOffice.Search.MaybeOpen' : 'AgentOffice.Search.NotAllowed');
+  reopenBtn.addEventListener('click', () => reopenFromSearch(s, reopenBtn));
+  actions.append(chatBtn, reopenBtn);
+  if (s.maybeOpen) actions.append(Object.assign(document.createElement('span'), { className: 'muted small', textContent: t('AgentOffice.Search.MaybeOpen') }));
+  row.append(actions);
+  return row;
+}
+
+async function reopenFromSearch(s, btn) {
+  btn.disabled = true;
+  try {
+    const r = await postJson('/session/new', { resume: s.sessionId });
+    setText($('search-status'), t('AgentOffice.Search.Reopened', { name: s.name, dir: r.dir }));
+  } catch (err) {
+    setText($('search-status'), t('AgentOffice.Search.ReopenFailed', { error: err.message }));
+    btn.disabled = false;
+  }
+}
+
+$('search-form').addEventListener('submit', e => { e.preventDefault(); openSearch($('search-input').value.trim()); });
+$('search-filters').addEventListener('submit', e => { e.preventDefault(); runSearch(); });
+$('search-filters').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 350); });
+$('search-tabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tab]');
+  if (!b || b.dataset.tab === searchTab) return;
+  searchTab = b.dataset.tab;
+  for (const x of $('search-tabs').querySelectorAll('button[data-tab]')) {
+    x.classList.toggle('active', x === b);
+    x.setAttribute('aria-selected', String(x === b));
+  }
+  runSearch();
+});
+$('search-close').addEventListener('click', () => $('search-dialog').close());
+$('search-dialog').addEventListener('click', e => { if (e.target === $('search-dialog')) $('search-dialog').close(); }); // backdrop
+$('search-dialog').addEventListener('close', () => { clearTimeout(searchTimer); searchSeq++; });
+// "/" jumps to the search box, unless the user is typing somewhere or a dialog is open.
+document.addEventListener('keydown', e => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+  const el = document.activeElement;
+  if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+  if (document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  $('search-input').focus();
+  $('search-input').select();
+});
+
 // ---------- attention: Notification text, tab title, browser notifications ----------
 let attnMessage = null; // { id, since, text } of the flag shown in the detail panel
 let attnLoading = '';
