@@ -4,6 +4,10 @@ A 2D office in the browser that shows what your coding agents are doing in real 
 
 The server is plain Node.js with no dependencies. Claude Code sends it events through hooks.
 
+![Office map: six Claude sessions coordinate rooms P1–P6, their subagents sit at desks or work in the hall, and the side panel shows the selected agent](docs/images/office-map.png)
+
+*Six demo sessions (`npm run demo`). Each coordinator owns a room; subagents show what they are doing above their heads. The right panel has the selected agent's task, context, cost, delegation tree and chat.*
+
 ## Features
 
 - **Office map** with a Hall, a Lounge, an Info room and six rooms P1–P6. Each Claude session coordinates a room and its subagents sit at that room's desks. Agents can be moved to another room.
@@ -16,6 +20,17 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 - **Task board** (`/tasks.html`): give tasks to agents and follow their status.
 - **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab.
 - **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen with the button in the top bar. See [docs/labels-i18n.md](docs/labels-i18n.md).
+
+| Task board | Sources |
+|---|---|
+| ![Task board with tasks waiting for a room, their priority and status](docs/images/task-board.png) | ![Sources page for Jira, Google Chat, GitLab and webhooks](docs/images/sources.png) |
+
+<details>
+<summary>The same office in the "Kiếm hiệp" label language</summary>
+
+![Office map with wuxia-style labels](docs/images/office-map-kiemhiep.png)
+
+</details>
 
 ## Requirements
 
