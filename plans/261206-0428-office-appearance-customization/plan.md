@@ -1,7 +1,7 @@
 ---
 title: "AgentOffice: tùy biến nhân vật, bộ sprite, giao diện văn phòng và phòng ban"
 description: "Cho chủ nhân đổi nhân vật theo phiên/loại/provider, thêm bộ sprite riêng (upload hoặc thả thư mục), đổi theme văn phòng, đặt tên và màu phòng ban"
-status: pending
+status: done
 priority: P2
 effort: "6-8d"
 tags: [agentoffice, assets, appearance, ui]

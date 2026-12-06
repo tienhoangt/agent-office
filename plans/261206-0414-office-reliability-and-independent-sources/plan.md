@@ -1,7 +1,7 @@
 ---
 title: "AgentOffice: hết lag, nhận đủ Gemini/agy, chat tới phiên đang mở, nguồn độc lập với skill"
 description: "Sửa 3 lỗi vận hành (lag, Gemini không nhận ra, chat không tới terminal) và tách kết nối nguồn khỏi skill Claude"
-status: pending
+status: in-progress
 priority: P1
 effort: "7-9d"
 tags: [agentoffice, perf, gemini, chat, sources]

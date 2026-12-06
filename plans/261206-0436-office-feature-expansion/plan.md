@@ -1,7 +1,7 @@
 ---
 title: "AgentOffice: 6 chức năng mở rộng"
 description: "Gắn task vào phiên có sẵn, trạng thái cần chú ý và thông báo, lịch sử bền, thống kê chi phí, tìm kiếm, provider Codex (hoãn), gom nhiều máy"
-status: pending
+status: in-progress
 priority: P1
 effort: "13.5-14.5d"
 tags: [agentoffice, notifications, history, usage, search, codex, multi-machine]
