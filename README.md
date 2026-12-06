@@ -86,6 +86,7 @@ plans/               Development plans and reports (written in Vietnamese)
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git.
+- The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own asset packs go in `data/assets/{characters,furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 packs and 20 MB in total. A character pack needs at least `idle`, `back`, `think` and `talk`.
 - The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.
 
 ## Plans

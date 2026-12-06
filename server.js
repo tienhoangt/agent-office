@@ -1685,7 +1685,7 @@ function sendJson(res, code, obj) {
 }
 
 // Pages that get the page token, compared on the resolved, lower-cased path.
-const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html']);
+const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html']);
 
 function serveStatic(res, pathname) {
   let urlPath;
@@ -1709,6 +1709,8 @@ function serveStatic(res, pathname) {
 }
 
 const PAGE_BODY_MAX = 64 * 1024;
+// A module may raise the body limit of its own actions (actionLimits), never above this.
+const IMPORT_BODY_MAX = 32 * 1024 * 1024;
 
 const DRAIN_MAX = 4 * 1024 * 1024;
 const DRAIN_MS = 5000;
@@ -2180,7 +2182,7 @@ function route(req, res) {
     if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
       return sendJson(res, 415, { error: 'json only' });
     }
-    readJson(req, res, PAGE_BODY_MAX, async body => {
+    readJson(req, res, moduleLimits.get(pathname) ?? PAGE_BODY_MAX, async body => {
       const out = (moduleAction ? await moduleAction(body) : await pageAction(pathname, body)) || {};
       broadcast();
       sendJson(res, out.status || 200, { ok: true, ...out.body });
@@ -2258,12 +2260,14 @@ const server = http.createServer((req, res) => {
 // ---------- feature modules ----------
 // Each module in lib/ exports init(ctx) and optionally:
 //   actions: { '/path': async body => ({ status?, body? }) }  POST, page token + origin + JSON checked here
+//   actionLimits: { '/path': bytes }                          body limit of an action (default 64 KB, at most 32 MB)
 //   gets:    { '/path': async searchParams => json }         GET, read-only, page token checked here
 //   handleRaw(req, res, pathname) -> true if it answered     (e.g. incoming webhooks)
 //   snapshot() -> fields merged into the live snapshot
 //   onSessionStart(coordinator)                               a new Claude session appeared
-const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch')];
+const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance')];
 const moduleActions = new Map();
+const moduleLimits = new Map();
 const moduleGets = new Map();
 const moduleCtx = {
   DATA_DIR,
@@ -2278,7 +2282,10 @@ for (const m of modules) {
 }
 for (const m of modules) {
   if (m.init) m.init(moduleCtx);
-  for (const [p, fn] of Object.entries(m.actions || {})) moduleActions.set(p, fn);
+  for (const [p, fn] of Object.entries(m.actions || {})) {
+    moduleActions.set(p, fn);
+    moduleLimits.set(p, Math.min(m.actionLimits?.[p] ?? PAGE_BODY_MAX, IMPORT_BODY_MAX));
+  }
   for (const [p, fn] of Object.entries(m.gets || {})) moduleGets.set(p, fn);
 }
 // Called after each hook event: tells modules about sessions that just appeared.
