@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Usage.DocTitle">Chi phí · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/usage.css">
+</head>
+<body>
+<div class="us-app">
+  <header class="topbar us-top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" data-i18n="AgentOffice.Usage.Subtitle">Chi phí và token 30 ngày</div>
+      </div>
+    </div>
+    <nav class="chips us-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <a class="chip" href="/"><span aria-hidden="true">▦</span><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+      <a class="chip" href="/tasks.html"><span aria-hidden="true">☑</span><span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <a class="chip" href="/sources.html"><span aria-hidden="true">⇄</span><span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+      <span class="chip active" aria-current="page"><span aria-hidden="true">$</span><span data-i18n="AgentOffice.Nav.Usage">Chi phí</span></span>
+      <a class="chip" href="/settings.html"><span aria-hidden="true">⚙</span><span data-i18n="AgentOffice.Nav.Settings">Thiết lập</span></a>
+    </nav>
+    <div class="us-actions">
+      <div class="us-unit" role="group" aria-label="Đơn vị" data-i18n-aria-label="AgentOffice.Usage.Unit.Label">
+        <button class="chip active" id="unit-usd" type="button" aria-pressed="true" data-i18n="AgentOffice.Usage.Unit.Usd">USD</button>
+        <button class="chip" id="unit-tokens" type="button" aria-pressed="false" data-i18n="AgentOffice.Usage.Unit.Tokens">Token</button>
+      </div>
+      <button class="btn" id="refresh" type="button" data-i18n="AgentOffice.Usage.Refresh">Làm mới</button>
+    </div>
+  </header>
+
+  <main class="us-main">
+    <div class="us-status" id="status" role="status"></div>
+
+    <section class="us-cards" aria-label="Tổng" data-i18n-aria-label="AgentOffice.Usage.Cards">
+      <div class="card us-card"><div class="us-card-label" data-i18n="AgentOffice.Usage.Card.Today">Hôm nay</div><div class="us-card-value" id="card-today">–</div><div class="us-card-delta small" id="delta-today"></div></div>
+      <div class="card us-card"><div class="us-card-label" data-i18n="AgentOffice.Usage.Card.Week">7 ngày</div><div class="us-card-value" id="card-week">–</div><div class="us-card-delta small" id="delta-week"></div></div>
+      <div class="card us-card"><div class="us-card-label" data-i18n="AgentOffice.Usage.Card.Month">30 ngày</div><div class="us-card-value" id="card-month">–</div><div class="us-card-delta small" id="delta-month"></div></div>
+      <div class="card us-card" id="codex-card" hidden><div class="us-card-label" data-i18n="AgentOffice.Usage.Card.Codex">Codex 30 ngày</div><div class="us-card-value" id="card-codex">–</div><div class="us-card-delta small muted" data-i18n="AgentOffice.Usage.Codex.Note">ccusage không tách Codex theo dự án</div></div>
+    </section>
+
+    <section class="card us-panel" aria-labelledby="chart-title">
+      <div class="us-panel-head">
+        <h2 id="chart-title" data-i18n="AgentOffice.Usage.Chart.Title">Theo ngày</h2>
+        <span class="muted small" id="chart-filter"></span>
+        <button class="btn us-small-btn" id="clear-filter" type="button" hidden data-i18n="AgentOffice.Usage.Chart.ClearFilter">Bỏ lọc</button>
+      </div>
+      <div class="us-chart" id="chart"></div>
+      <ul class="us-legend" id="legend"></ul>
+    </section>
+
+    <section class="card us-panel" aria-labelledby="projects-title">
+      <div class="us-panel-head">
+        <h2 id="projects-title" data-i18n="AgentOffice.Usage.Projects.Title">Dự án</h2>
+        <span class="muted small" data-i18n="AgentOffice.Usage.Projects.Hint">Bấm một dòng để lọc biểu đồ</span>
+      </div>
+      <div class="us-table-wrap">
+        <table class="us-table" id="projects">
+          <thead><tr>
+            <th scope="col" data-i18n="AgentOffice.Usage.Col.Project">Dự án</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Cost">Chi phí</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Input">Token vào</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Output">Token ra</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.CacheWrite">Ghi cache</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.CacheRead">Đọc cache</th>
+            <th scope="col" data-i18n="AgentOffice.Usage.Col.Model">Model chính</th>
+            <th scope="col"><span class="us-sr" data-i18n="AgentOffice.Usage.Col.Actions">Thao tác</span></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card us-panel" aria-labelledby="models-title">
+      <div class="us-panel-head"><h2 id="models-title" data-i18n="AgentOffice.Usage.Models.Title">Model</h2></div>
+      <div class="us-table-wrap">
+        <table class="us-table" id="models">
+          <thead><tr>
+            <th scope="col" data-i18n="AgentOffice.Usage.Col.Model">Model</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Cost">Chi phí</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Input">Token vào</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Output">Token ra</th>
+            <th scope="col" class="num" data-i18n="AgentOffice.Usage.Col.Tokens">Tổng token</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <p class="muted small" id="footnote"></p>
+  </main>
+</div>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/usage.js"></script>
+</body>
+</html>

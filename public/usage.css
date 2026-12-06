@@ -1,0 +1,48 @@
+/* Chi phí (usage) page: layout on top of the shared dark theme in style.css. */
+.us-app { min-height: 100vh; display: flex; flex-direction: column; }
+.us-top { position: sticky; top: 0; z-index: 10; justify-content: space-between; padding: 8px 24px; }
+.us-top .us-views { flex: 0 1 auto; margin: 0; }
+.us-views .chip { text-decoration: none; padding: 4px 14px; font-size: 12px; }
+.us-views .chip span { font-size: 13px; }
+.us-actions { display: flex; align-items: center; gap: 8px; }
+.us-unit { display: flex; gap: 2px; padding: 3px; background: var(--lowest); border: 1px solid var(--line); border-radius: 8px; }
+
+.us-main { flex: 1; width: 100%; max-width: 1152px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.us-status { min-height: 16px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+.us-status .error { color: #FCA5A5; }
+
+.us-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.us-card { padding: 14px 16px; gap: 4px; }
+.us-card-label { color: var(--muted); font-size: 12px; font-weight: 600; }
+.us-card-value { font: 700 24px/30px var(--display); font-variant-numeric: tabular-nums; }
+.us-card-delta { color: var(--muted); }
+.us-card-delta.up { color: #FCA5A5; }   /* spending more than the period before */
+.us-card-delta.down { color: var(--t-green); }
+
+.us-panel { padding: 16px 20px; gap: 10px; }
+.us-panel h2 { margin: 0; font: 700 16px/22px var(--display); }
+.us-panel-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.btn.us-small-btn { flex: none; padding: 3px 10px; font-size: 12px; }
+
+.us-chart { width: 100%; min-height: 120px; }
+.us-svg { display: block; width: 100%; height: auto; }
+.us-grid { stroke: var(--line); stroke-width: 1; }
+.us-axis { fill: var(--muted); font: 500 11px var(--mono); }
+.us-svg rect { shape-rendering: crispEdges; }
+.us-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+.us-legend li { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; }
+.us-legend li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.us-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+
+.us-table-wrap { overflow-x: auto; }
+.us-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.us-table th { text-align: left; color: var(--muted); font-size: 11px; font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.us-table td { padding: 6px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); vertical-align: top; }
+.us-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.us-name { max-width: 380px; overflow-wrap: anywhere; }
+.us-row { cursor: pointer; }
+.us-row:hover, .us-row:focus-visible { background: var(--high); outline: none; }
+.us-row.selected { background: color-mix(in srgb, var(--primary-box) 30%, transparent); }
+.us-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (max-width: 860px) { .us-top { flex-wrap: wrap; } }
