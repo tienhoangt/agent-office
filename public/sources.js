@@ -1,5 +1,6 @@
 // Kết nối nguồn: connector directory + per-channel config form (Jira, GitLab, Google Chat, Webhook).
-// Credentials never come to this page: the server only says whether the skill config exists.
+// Credentials are write only: the page sends a token or client secret to the server, which never
+// sends one back (only configured / where from / the base URL).
 'use strict';
 
 applyI18n(); // static page text first: everything below may overwrite parts of it
@@ -8,11 +9,13 @@ const CHANNELS = ['jira', 'gitlab', 'gchat', 'webhook'];
 // Texts by resource key (public/locales/*.js); names are product names, the same in every language.
 const S = 'AgentOffice.Sources.';
 const META = {
-  jira: { icon: '◆', name: 'Jira Server', title: `${S}Jira.Title`, desc: `${S}Jira.Desc`, intake: `${S}Jira.Intake`, skill: 'jira' },
-  gitlab: { icon: '⑂', name: 'GitLab', title: `${S}Gitlab.Title`, desc: `${S}Gitlab.Desc`, intake: `${S}Gitlab.Intake`, skill: 'gitlab' },
-  gchat: { icon: '✉', name: 'Google Chat', title: `${S}Gchat.Title`, desc: `${S}Gchat.Desc`, intake: `${S}Gchat.Intake`, skill: 'google-chat' },
-  webhook: { icon: '↯', name: 'Custom Webhook', title: null, desc: `${S}Webhook.Desc`, intake: `${S}Webhook.Intake`, skill: null },
+  jira: { icon: '◆', name: 'Jira Server', title: `${S}Jira.Title`, desc: `${S}Jira.Desc`, intake: `${S}Jira.Intake`, url: 'https://jira.example.com' },
+  gitlab: { icon: '⑂', name: 'GitLab', title: `${S}Gitlab.Title`, desc: `${S}Gitlab.Desc`, intake: `${S}Gitlab.Intake`, url: 'https://gitlab.example.com' },
+  gchat: { icon: '✉', name: 'Google Chat', title: `${S}Gchat.Title`, desc: `${S}Gchat.Desc`, intake: `${S}Gchat.Intake` },
+  webhook: { icon: '↯', name: 'Custom Webhook', title: null, desc: `${S}Webhook.Desc`, intake: `${S}Webhook.Intake` },
 };
+const FROM_KEY = { env: `${S}Cred.FromEnv`, office: `${S}Cred.FromOffice`, imported: `${S}Cred.FromImported` };
+let loadedSpaces = null; // spaces.list result of this visit: [{ target, label, dm }]
 const titleOf = m => (m.title ? t(m.title) : m.name);
 const intervalText = sec => t(`${S}Interval.Every${sec}s`, null, t(`${S}Interval.EverySec`, { n: sec }));
 const STATUS_KEY = { ok: `${S}Status.Ok`, error: `${S}Status.Error`, off: `${S}Status.Off`, running: `${S}Status.Running` };
@@ -119,20 +122,65 @@ function intervalOptions(selected) {
   return config.intervals.map(s => `<option value="${s}"${s === selected ? ' selected' : ''}>${esc(intervalText(s))}</option>`).join('');
 }
 
+// Status lines of the credentials (refreshed with the config; the inputs are left alone).
+function credStatusHtml(ch) {
+  const c = config.channels[ch].credentials;
+  const line = (ok, text) => `<div class="src-ro ${ok ? 'ok' : 'missing'}" title="${esc(text)}">${esc(text)}</div>`;
+  if (ch === 'gchat') {
+    const client = c.hasClient ? `${t(`${S}Cred.ClientSet`)}${c.from && FROM_KEY[c.from] ? ` · ${t(FROM_KEY[c.from])}` : ''}` : t(`${S}Cred.Missing`);
+    const account = c.needsReauth ? t(`${S}Cred.NeedsReauth`)
+      : c.signedIn ? t(c.ownerKnown ? `${S}Cred.SignedIn` : `${S}Cred.OwnerUnknown`) : t(`${S}Cred.NotSignedIn`);
+    return `<div class="src-grid">
+      <div class="src-field"><span class="label">${esc(t(`${S}Cred.Label`))}</span>${line(c.hasClient, client)}</div>
+      <div class="src-field"><span class="label">${esc(t(`${S}Cred.Account`))}</span>${line(c.signedIn && !c.needsReauth, account)}</div>
+    </div>`;
+  }
+  let text = c.configured ? t(FROM_KEY[c.from] || `${S}Cred.FromOffice`)
+    : c.baseUrl && !c.hasToken ? t(`${S}Cred.NoToken`) : t(`${S}Cred.Missing`);
+  if (c.problem) text += ` · ${c.problem}`;
+  return `<div class="src-field"><span class="label">${esc(t(`${S}Cred.Label`))}</span>${line(c.configured, text)}
+    ${c.from === 'env' ? `<span class="src-hint">${esc(t(`${S}Cred.EnvHint`))}</span>` : ''}</div>`;
+}
+
 function credentialsBlock(ch) {
   const c = config.channels[ch].credentials;
-  const skill = META[ch].skill;
-  const cred = c.configured
-    ? `<div class="src-ro ok">${esc(t(`${S}Cred.Configured`, { skill }))}</div>`
-    : `<div class="src-ro missing">${esc(t(`${S}Cred.Missing`, { skill }))}</div>`;
-  const second = ch === 'gchat'
-    ? `<div class="src-field"><span class="label">${esc(t(`${S}Cred.Account`))}</span><div class="src-ro">${esc(t(`${S}Cred.OAuthUser`))}</div></div>`
-    : `<div class="src-field"><span class="label">${ch === 'jira' ? 'Jira Base URL' : 'GitLab Instance URL'}</span><div class="src-ro" title="${esc(c.baseUrl || '')}">${esc(c.baseUrl || '—')}</div></div>`;
-  return `<div class="src-grid">
-    <div class="src-field"><span class="label">${esc(t(`${S}Cred.Label`))}</span>${cred}
-      <span class="src-hint">${esc(t(`${S}Cred.Hint`))}</span></div>
-    ${second}
+  const actions = extra => `<div class="src-cred-actions">
+      <button class="btn" type="button" id="f-cred-clear">${esc(t(`${S}Cred.Clear`))}</button>${extra}</div>`;
+  if (ch === 'gchat') {
+    const login = c.needsReauth ? `${S}Cred.Relogin` : `${S}Cred.Login`;
+    return `<div class="src-cred" id="f-cred">
+      <div id="f-cred-status">${credStatusHtml(ch)}</div>
+      <div class="src-grid">
+        <div class="src-field"><label class="label" for="f-client-id">${esc(t(`${S}Cred.ClientId`))}</label>
+          <input type="text" id="f-client-id" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com"></div>
+        <div class="src-field"><label class="label" for="f-client-secret">${esc(t(`${S}Cred.ClientSecret`))}</label>
+          <input type="password" id="f-client-secret" autocomplete="new-password" spellcheck="false"${c.hasClient ? ` placeholder="${esc(t(`${S}Cred.TokenKeep`))}"` : ''}></div>
+      </div>
+      <div class="src-field"><label class="label" for="f-client-file">${esc(t(`${S}Cred.ClientFile`))}</label>
+        <input type="file" id="f-client-file" accept=".json,application/json"></div>
+      ${config.gchatRedirectUri ? `<span class="src-hint">${esc(t(`${S}Cred.RedirectUri`, { uri: config.gchatRedirectUri }))}</span>` : ''}
+      ${actions(`<button class="btn" type="button" id="f-cred-save">${esc(t(`${S}Cred.SaveClient`))}</button>
+        <button class="btn primary" type="button" id="f-login"${c.hasClient ? '' : ' disabled'}>${esc(t(login))}</button>`)}
+    </div>`;
+  }
+  return `<div class="src-cred" id="f-cred">
+    <div id="f-cred-status">${credStatusHtml(ch)}</div>
+    <div class="src-grid">
+      <div class="src-field"><label class="label" for="f-base-url">${esc(t(`${S}Cred.BaseUrl`))}</label>
+        <input type="text" id="f-base-url" value="${esc(c.baseUrl || '')}" placeholder="${esc(META[ch].url)}" spellcheck="false" autocomplete="off"></div>
+      <div class="src-field"><label class="label" for="f-token">${esc(t(`${S}Cred.Token`))}</label>
+        <input type="password" id="f-token" autocomplete="new-password" spellcheck="false" placeholder="${esc(t(c.hasToken ? `${S}Cred.TokenKeep` : `${S}Cred.TokenNew`))}"></div>
+    </div>
+    <span class="src-hint">${esc(t(`${S}Cred.Hint`))}</span>
+    ${actions(`<button class="btn" type="button" id="f-cred-save">${esc(t(`${S}Cred.Save`))}</button>`)}
   </div>`;
+}
+
+function storeWarning() {
+  const st = config.store || {};
+  if (st.readError) return `<div class="src-warn">${esc(t(`${S}Store.Unreadable`, { file: st.file || '', error: st.readError }))}</div>`;
+  if (st.aclChecked && st.aclOk === false) return `<div class="src-warn">${esc(t(`${S}Store.AclWarning`, { file: st.file || '' }))}</div>`;
+  return '';
 }
 
 function commonBlock(ch) {
@@ -172,12 +220,10 @@ function channelFields(ch) {
         </div></div>`;
   }
   if (ch === 'gchat') {
-    const spaces = config.gchatSpaces.length
-      ? config.gchatSpaces.map(s => `<label class="src-check" title="${esc(s.target)}"><input type="checkbox" class="f-space" value="${esc(s.target)}"${c.spaces.includes(s.target) ? ' checked' : ''}><span>${esc(s.label)}</span></label>`).join('')
-      : `<span class="src-hint">${esc(t(`${S}Gchat.NoSpaces`))}</span>`;
     const first = c.spaces[0] || 'spaces/…';
     return `<div class="src-field"><span class="label">${esc(t(`${S}Gchat.Spaces`))}</span>
-        <div class="src-spaces">${spaces}</div></div>
+        <div class="src-spaces" id="f-spaces">${spacesHtml()}</div>
+        <div class="src-cred-actions"><button class="btn" type="button" id="f-load-spaces"${c.credentials.configured ? '' : ' disabled'}>${esc(t(`${S}Gchat.LoadSpaces`))}</button></div></div>
       <div class="src-grid">
         <div class="src-field"><label class="label" for="f-keywords">${esc(t(`${S}Gchat.Keywords`))}</label>
           <input type="text" id="f-keywords" value="${esc(c.keywords.join(', '))}" placeholder="${esc(config.gchatMarker || '#claude')}" spellcheck="false">
@@ -200,6 +246,22 @@ function channelFields(ch) {
       <span class="src-hint">${esc(t(`${S}Webhook.UrlHint`))}</span></div>
     <pre class="src-sample">Invoke-RestMethod -Method Post -Uri ${esc(hookUrl(sampleName))} -ContentType 'application/json' \`
   -Body '{"id":"build-42","title":"Build master failed","url":"https://ci.example/42","priority":"high"}'</pre>`;
+}
+
+// Selected spaces (from the config) plus the ones loaded from spaces.list on this visit.
+// Checked boxes keep what the user ticked when the list is redrawn.
+function spacesHtml() {
+  const c = config.channels.gchat;
+  const ticked = document.querySelector('.f-space')
+    ? new Set([...document.querySelectorAll('.f-space:checked')].map(i => i.value)) : new Set(c.spaces);
+  const all = new Map();
+  for (const s of config.gchatSpaces) all.set(s.target, { label: s.label, dm: false });
+  for (const s of loadedSpaces || []) all.set(s.target, { label: s.label || (all.get(s.target) || {}).label || '', dm: s.dm });
+  if (!all.size) return `<span class="src-hint">${esc(t(`${S}Gchat.NoSpaces`))}</span>`;
+  return [...all].map(([target, s]) => {
+    const text = s.label || (s.dm ? t(`${S}Gchat.DirectMessage`, { id: target.replace(/^spaces\//, '') }) : target);
+    return `<label class="src-check" title="${esc(target)}"><input type="checkbox" class="f-space" value="${esc(target)}" data-label="${esc(s.label)}"${ticked.has(target) ? ' checked' : ''}><span>${esc(text)}</span></label>`;
+  }).join('');
 }
 
 function runInfo(ch) {
@@ -230,6 +292,19 @@ function renderStatusParts() {
   }
   const info = $('f-runinfo');
   if (info) info.innerHTML = runInfo(current);
+  // Credential status (e.g. after the Google sign-in tab finished); typed values stay untouched.
+  const cred = $('f-cred-status');
+  if (cred && current !== 'webhook') {
+    const html = credStatusHtml(current);
+    if (cred.dataset.html !== html) { cred.innerHTML = html; cred.dataset.html = html; }
+  }
+  if (current === 'gchat') {
+    const c = config.channels.gchat.credentials;
+    const login = $('f-login');
+    if (login) { login.disabled = !c.hasClient; login.textContent = t(c.needsReauth ? `${S}Cred.Relogin` : `${S}Cred.Login`); }
+    const load = $('f-load-spaces');
+    if (load) load.disabled = !c.configured;
+  }
 }
 
 function renderForm() {
@@ -247,7 +322,7 @@ function renderForm() {
       <span class="src-status" id="f-status"></span>
     </div>
     <form class="src-fields" id="f-form" onsubmit="return false">
-      ${ch === 'webhook' ? '' : credentialsBlock(ch)}
+      ${ch === 'webhook' ? '' : storeWarning() + credentialsBlock(ch)}
       ${commonBlock(ch)}
       ${channelFields(ch)}
       <div class="src-runinfo" id="f-runinfo"></div>
@@ -261,6 +336,10 @@ function renderForm() {
   renderStatusParts();
   $('f-test').addEventListener('click', onTest);
   $('f-save').addEventListener('click', onSave);
+  if ($('f-cred-save')) $('f-cred-save').addEventListener('click', onSaveCredentials);
+  if ($('f-cred-clear')) $('f-cred-clear').addEventListener('click', onClearCredentials);
+  if ($('f-login')) $('f-login').addEventListener('click', onLogin);
+  if ($('f-load-spaces')) $('f-load-spaces').addEventListener('click', onLoadSpaces);
   for (const b of document.querySelectorAll('[data-copy]')) {
     b.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = t(`${S}Copied`); }
@@ -283,7 +362,9 @@ function readForm() {
     body.pipelinesFailed = $('f-pipelines').checked;
   }
   if (ch === 'gchat') {
-    body.spaces = [...document.querySelectorAll('.f-space:checked')].map(i => i.value);
+    const checked = [...document.querySelectorAll('.f-space:checked')];
+    body.spaces = checked.map(i => i.value);
+    body.spaceLabels = Object.fromEntries(checked.filter(i => i.dataset.label).map(i => [i.value, i.dataset.label]));
     body.keywords = $('f-keywords').value;
     body.ownerOnly = $('f-owner-only').checked;
   }
@@ -304,7 +385,11 @@ async function onTest() {
   testResult[ch] = { pending: true };
   $('f-result').outerHTML = resultBlock(ch);
   try {
-    testResult[ch] = await postJson('/sources/test', readForm());
+    // Unsaved base URL + token are tested as typed; the server only uses a new URL with its token.
+    const body = readForm();
+    if ($('f-base-url')) body.baseUrl = $('f-base-url').value.trim();
+    if ($('f-token') && $('f-token').value.trim()) body.token = $('f-token').value.trim();
+    testResult[ch] = await postJson('/sources/test', body);
   } catch (e) {
     testResult[ch] = { ok: false, message: `✕ ${e.message}`, pingMs: null };
   }
@@ -329,6 +414,124 @@ async function onSave() {
     btn.disabled = false;
   }
 }
+
+// ---------- credentials ----------
+function readFileText(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(r.error || new Error('read error'));
+    r.readAsText(file);
+  });
+}
+
+// After a credential change: new config, form redrawn (inputs emptied, the secret is gone from
+// the page), directory updated.
+function applyConfig(out, note) {
+  config = out.config;
+  formNote = note;
+  renderForm();
+  renderDirectory();
+}
+
+async function onSaveCredentials() {
+  const ch = current;
+  const btn = $('f-cred-save');
+  btn.disabled = true;
+  try {
+    const body = { channel: ch };
+    if (ch === 'gchat') {
+      const file = $('f-client-file').files[0];
+      if (file) {
+        try { body.clientJson = await readFileText(file); } catch (e) { throw new Error(t(`${S}Cred.FileReadFailed`, { error: e.message })); }
+      } else {
+        body.clientId = $('f-client-id').value.trim();
+        body.clientSecret = $('f-client-secret').value.trim();
+      }
+    } else {
+      body.baseUrl = $('f-base-url').value.trim();
+      const token = $('f-token').value.trim();
+      if (token) body.token = token;
+    }
+    const out = await postJson('/sources/credentials', body);
+    if (current === ch) applyConfig(out, t(`${S}Cred.Saved`));
+  } catch (e) {
+    setNote(t('AgentOffice.Common.SaveFailed', { error: e.message }));
+    btn.disabled = false;
+  }
+}
+
+async function onClearCredentials() {
+  const ch = current;
+  if (!confirm(t(`${S}Cred.ClearConfirm`, { name: META[ch].name }))) return;
+  try {
+    const out = await postJson('/sources/credentials', { channel: ch, clear: true });
+    if (current === ch) applyConfig(out, t(`${S}Cred.Cleared`));
+  } catch (e) {
+    setNote(t('AgentOffice.Common.SaveFailed', { error: e.message }));
+  }
+}
+
+// The tab is opened during the click (a tab opened after an await is often blocked), then sent
+// to Google's consent page once the server has made the sign-in URL.
+async function onLogin() {
+  const tab = window.open('', '_blank');
+  try {
+    const out = await postJson('/sources/gchat-login', {});
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = out.url;
+      setNote(t(`${S}Cred.LoginOpened`));
+    } else {
+      setNote('');
+      const a = document.createElement('a');
+      a.href = out.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = t(`${S}Cred.LoginBlocked`);
+      $('f-note').appendChild(a);
+    }
+  } catch (e) {
+    if (tab) tab.close();
+    setNote(t('AgentOffice.Common.SaveFailed', { error: e.message }));
+  }
+}
+
+async function onLoadSpaces() {
+  const btn = $('f-load-spaces');
+  btn.disabled = true;
+  setNote(t(`${S}Gchat.LoadingSpaces`));
+  try {
+    const out = await postJson('/sources/gchat-spaces', {});
+    loadedSpaces = out.spaces;
+    if (current === 'gchat') {
+      $('f-spaces').innerHTML = spacesHtml();
+      setNote(t(`${S}Gchat.SpacesLoaded`, { n: out.spaces.length }));
+    }
+  } catch (e) {
+    setNote(t(`${S}Gchat.LoadSpacesFailed`, { error: e.message }));
+  }
+  btn.disabled = false;
+}
+
+$('import-btn').addEventListener('click', async () => {
+  if (!confirm(t(`${S}Import.Confirm`))) return;
+  const btn = $('import-btn');
+  btn.disabled = true;
+  try {
+    const out = await postJson('/sources/import-skill', {});
+    const names = { jira: 'Jira', gitlab: 'GitLab', gchat: 'Google Chat' };
+    const skipped = Object.keys(out.skipped || {}).map(k => names[k] || k);
+    let note = out.imported.length
+      ? t(`${S}Import.Done`, { channels: out.imported.map(k => names[k] || k), n: out.processed })
+      : t(`${S}Import.Nothing`);
+    if (skipped.length) note += ` ${t(`${S}Import.Skipped`, { channels: skipped })}`;
+    applyConfig(out, note);
+  } catch (e) {
+    setNote(t(`${S}Import.Failed`, { error: e.message }));
+  }
+  btn.disabled = false;
+});
 
 // ---------- data ----------
 async function loadOwners() {

@@ -77,12 +77,21 @@
 .src-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 720px) { .src-grid { grid-template-columns: 1fr; } }
 .src-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.src-field input[type="text"], .src-field select, .src-ro {
+.src-field input[type="text"], .src-field input[type="password"], .src-field select, .src-ro {
   width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
   background: var(--lowest); color: var(--text); font: 400 12px/18px var(--mono);
 }
 .src-field select { font: 400 13px/18px var(--font); }
-.src-field input[type="text"]:focus, .src-field select:focus { outline: none; border-color: var(--primary); }
+.src-field input[type="text"]:focus, .src-field input[type="password"]:focus, .src-field select:focus { outline: none; border-color: var(--primary); }
+.src-field input[type="file"] { font-size: 12px; color: var(--muted); }
+
+/* credentials (write only) */
+.src-cred { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 10px; background: var(--low); border: 1px solid var(--line); }
+.src-cred-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.src-cred-actions .btn { flex: none; padding: 6px 12px; font-size: 12px; }
+.src-warn { padding: 10px 12px; border-radius: 8px; border: 1px solid #FFB4AB; color: #FFB4AB; font-size: 12px; line-height: 16px; }
+.src-import { width: 100%; padding: 6px 10px; font-size: 12px; }
+.src-note a { color: var(--primary); }
 .src-ro { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .src-ro.ok { color: var(--t-green); }
 .src-ro.missing { color: #FFB4AB; }
