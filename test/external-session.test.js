@@ -24,7 +24,7 @@ function fakeOffice() {
     setStatus: (a, status, activity) => { a.status = status; a.activity = activity; },
     addLog: (a, text) => log.push(text),
     broadcast: () => { broadcasts++; },
-    nameFor: id => (id === 'named' ? 'Tên riêng' : null),
+    nameFor: key => (key === 'gemini@local:named' ? 'Tên riêng' : null),
   });
   return { agents, log, office, broadcasts: () => broadcasts };
 }
@@ -33,7 +33,9 @@ test('an agy-shaped payload creates, updates and removes a coordinator with its 
   const f = fakeOffice();
   const cwd = path.resolve('/work/project');
   const a = f.office.upsert({ provider: 'agy', sessionId: '1234-1795528000000', cwd, status: 'working', activity: 'Đang xử lý yêu cầu', model: 'Gemini 4' });
-  assert.strictEqual(a.id, 'agy:1234-1795528000000');
+  assert.strictEqual(a.id, 'agy@local:1234-1795528000000', 'the id is the session key');
+  assert.strictEqual(a.sessionKey, a.id);
+  assert.strictEqual(a.machine, 'local');
   assert.strictEqual(a.kind, 'claude');
   assert.strictEqual(a.provider, 'agy');
   assert.strictEqual(a.room, 'dept0');
@@ -49,12 +51,26 @@ test('an agy-shaped payload creates, updates and removes a coordinator with its 
   assert.ok(f.broadcasts() >= 3);
 });
 
+test('the older "<provider>:<id>" form still removes the session, and leaving is reported', () => {
+  const left = [];
+  const agents = new Map();
+  const office = createExternalSessions({
+    agents, now: () => 1, seatCoordinator: c => { c.room = 'hall'; }, removeAgent: a => agents.delete(a.id),
+    rebalanceDepartments: () => {}, setStatus: () => {}, addLog: () => {}, broadcast: () => {}, nameFor: () => null,
+    onLeft: a => left.push(a.sessionKey),
+  });
+  office.upsert({ provider: 'agy', sessionId: 's-1' });
+  assert.strictEqual(office.remove('agy:s-1'), true);
+  assert.deepStrictEqual(left, ['agy@local:s-1']);
+  assert.strictEqual(office.remove('claude:s-1'), false, 'a Claude id is never an external session');
+});
+
 test('a Gemini-CLI-shaped payload works through the same entry point', () => {
   const f = fakeOffice();
   // What an adapter for Gemini CLI hooks would send (session_id is a UUID there).
   const hook = { session_id: '6f1c2a4e-1111-4222-8333-944455556666', cwd: path.resolve('/repo'), hook_event_name: 'BeforeAgent' };
   const a = f.office.upsert({ provider: 'gemini', sessionId: hook.session_id, cwd: hook.cwd, status: 'working' });
-  assert.strictEqual(a.id, `gemini:${hook.session_id}`);
+  assert.strictEqual(a.id, `gemini@local:${hook.session_id}`);
   assert.strictEqual(a.activity, 'Đang xử lý yêu cầu');
   const named = f.office.upsert({ provider: 'gemini', sessionId: 'named' });
   assert.strictEqual(named.name, 'Tên riêng');
