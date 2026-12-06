@@ -38,7 +38,8 @@ test('a current npm claude.cmd resolves to the package\'s own claude.exe', () =>
     { exe: path.join(t.pkg, 'bin', 'claude.exe'), args: [] }, 'found on PATH');
 });
 
-test('an older npm claude.cmd resolves to node.exe + cli.js', () => {
+// The office's node must be a node.exe for this: Windows only (macOS/Linux use lib/terminal-launch.js).
+test('an older npm claude.cmd resolves to node.exe + cli.js', { skip: process.platform !== 'win32' }, () => {
   const t = npmTree('js', SHIM_JS, { 'cli.js': '' });
   assert.deepStrictEqual(launch.resolveClaude({ override: t.cmd, nodeExe: process.execPath }),
     { exe: process.execPath, args: [path.join(t.pkg, 'cli.js')] });

@@ -226,8 +226,10 @@ test('a known claude pid that is gone goes straight to --resume', async () => {
   assert.strictEqual((await inboxOf(sid)).messages.length, 0, 'nothing queued');
 });
 
-test('with an inbox socket the message goes to the session through it and is confirmed by the transcript', { skip: process.platform !== 'win32' }, async () => {
-  const pipe = `\\\\.\\pipe\\LOCAL\\office-test-${crypto.randomBytes(6).toString('hex')}`;
+test('with an inbox socket the message goes to the session through it and is confirmed by the transcript', async () => {
+  // A named pipe on Windows, a Unix socket of this user elsewhere (what Claude Code binds).
+  const name = `office-test-${crypto.randomBytes(6).toString('hex')}`;
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\LOCAL\\${name}` : path.join(tmp, `${name}.sock`);
   const msgToken = crypto.randomBytes(16).toString('hex');
   const got = [];
   const pipeServer = net.createServer(sock => {
