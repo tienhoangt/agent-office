@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Upload bộ nhân vật"
-status: todo
+status: done
 priority: P2
 effort: "1-1.5d"
 dependencies: [1, 2]
@@ -66,3 +66,34 @@ Tạo hoặc cập nhật một bộ nhân vật ngay trên trang. Có thể ch�
 - Rủi ro: dữ liệu base64 làm tăng dung lượng khoảng 33%. Giới hạn 512 KB mỗi PNG cộng body 1 MB đã tính phần này.
 - **[Red Team]** Rủi ro: Windows Defender hoặc Explorer giữ handle làm rename thất bại. Giảm thiểu: `renameRetry`, và bộ cũ luôn được khôi phục khi thất bại.
 - Rollback: gỡ ba action. Bộ đã commit vẫn nằm trong `data/assets` và dùng được như bộ thả thư mục.
+
+## Kết quả khi làm (2026-12-06)
+
+Làm theo bố cục bộ của phase 2: một lần upload tạo hoặc cập nhật cả một bộ `data/assets/characters/<bộ>/<nhân vật>/<pose>.png`.
+
+**Đã làm**
+- `lib/appearance.js`:
+  - `actionLimits: { '/appearance/assets/upload': 1 MB }`; mọi action khác vẫn 64 KB (trần 32 MB ở `server.js`, phase 1).
+  - `/appearance/assets/upload {kind, pack, uploadId, file, data}`: `file` là `<nhân vật>/<pose>.png` với bộ nhân vật, `<slot>.png` với đồ đạc/emote (phase 4 dùng lại). Kiểm tra tên bộ (`userPackNameOk`: chữ thường, không `default` kể cả khác hoa thường, không tên thiết bị Windows), tên nhân vật (`charIdOk`), tên pose trong danh sách 14 pose, base64, rồi `validatePng` (chữ ký, CRC từng chunk, 16-512 px, ≤ 512 KB, không APNG, không byte thừa sau `IEND`, allow-list chunk, chữ ≤ 4 KB). Ghi vào `data/assets/characters/.staging-<uploadId>/` dưới khóa ghi; tối đa 4 lần upload mở cùng lúc, 20 MB mỗi lần; hai tên nhân vật chỉ khác hoa thường bị từ chối. Ảnh không theo tỉ lệ 3:4 vẫn nhận, phản hồi kèm `warning`/`warningKey`.
+  - `/appearance/assets/commit {kind, pack, uploadId, replace}` dưới khóa ghi: nếu bộ đã có và không `replace` thì chép sang staging các pose/nhân vật cũ không gửi lại và `manifest.json`; kiểm tra cả bộ bằng chính `scanSet`/`scanPack` của danh mục (mỗi nhân vật upload phải đủ `idle/back/think/talk`); quét lại rồi kiểm tra quota trên danh mục sau khi gộp bằng chính `applyQuota` (không đẩy bộ hợp lệ nào ra ngoài); rename vào chỗ (bộ cũ → `.trash-<uploadId>`, bộ mới vào, lỗi thì rename bộ cũ trở lại); dọn staging khi lỗi; quét lại ngay, `rev++`. Bộ vừa commit được tin là đã chép xong (không chờ cửa sổ 2 s), nên hiện ngay.
+  - Rename qua `renameRetry` (10 lần, 50-200 ms); hết lượt khi `EPERM/EBUSY/EACCES` thì báo "đóng Explorer hoặc ứng dụng đang mở data/assets rồi thử lại".
+  - `/appearance/assets/delete {kind, pack}`: xóa mọi bộ người dùng danh mục liệt kê, kể cả bộ không hợp lệ (tên sai, thiếu pose, vượt quota), bằng rename sang `.trash-*` rồi xóa, dưới khóa ghi. Bộ đang dùng bị xóa thì `characterSet` về `default`; pack đồ đạc/emote đang dùng thì `theme.<kind>` về `null`. Quét lại, `rev++`.
+  - Lượt quét 10 s chạy dưới khóa ghi (không bao giờ thấy bộ đang giữa hai rename); mỗi lượt quét (và lúc khởi động) xóa `.staging-*`/`.trash-*` cũ hơn 1 giờ (trừ upload đang gửi).
+  - Danh mục có thêm `source`: `builtin`, `upload` (file đánh dấu `.uploaded` do commit ghi), `folder`.
+  - Lỗi trả khóa resource (`AgentOffice.Appearance.Error.*`, lý do PNG `AgentOffice.Appearance.Png.*`).
+- `public/appearance.{html,js,css}` (tab "Nhân vật"): khung "Tải lên bộ nhân vật": tên bộ (gợi ý từ tên thư mục bộ, danh sách bộ hiện có), tên nhân vật cho file chọn lẻ, nút chọn file (`multiple`, `accept="image/png"`) và chọn thư mục (`webkitdirectory`; thư mục chứa file là nhân vật), bỏ qua file không phải pose (ví dụ `interact.png`) hoặc quá 512 KB kèm danh sách; mỗi nhân vật một lưới 14 ô (ô thiếu ghi "dùng thay: idle/walk0"), xem trước đi bộ và ăn mừng theo đúng đồng hồ khung hình 100 ms của bản đồ; ô "Thay toàn bộ bộ cũ"; "Lưu bộ" gửi lần lượt từng file, hiện tiến độ, rồi commit, hiện cảnh báo tỉ lệ. Thẻ bộ hiện nguồn, license, lý do không hợp lệ, số nhân vật hỏng, nút "Tải thêm" và "Xóa" (có xác nhận). Mọi chuỗi đi qua `textContent`/`createElement`.
+- 58 khóa mới trong cả ba file locale; README (mục dữ liệu) mô tả upload và xóa.
+
+**Test**: `test/appearance.test.js` thêm 8 test (33 tổng): từ chối JPG đổi đuôi, PNG 1024×1024, CRC sai, byte thừa sau `IEND`, `acTL`, base64 hỏng, quá 512 KB, pose lạ, tên bộ `default`/`Default`/`aux`/`COM1`, nhân vật `con`, đường dẫn thoát; không staging gì cho file bị từ chối; trước commit danh mục không có bộ, sau commit hiện ngay và phục vụ được, pose thiếu dùng thay; upload lại bộ đang dùng chỉ đổi URL sau commit, giữ đủ 14 pose và nhân vật cũ, `replace` bỏ phần không gửi; `rename` giả ném `EBUSY` hai lần thì commit thành công, ném mãi thì bộ cũ còn nguyên, không sót staging/trash; quota 50 bộ tính trên kết quả; xóa bộ hỏng/tên sai/bộ đang dùng/pack emote đang dùng, không xóa được `default`/`..`; dọn staging/trash cũ. Test server thật (cổng test): body 2 MB tới upload và `/move` nhận 413, 100 KB tới `/move` nhận 413, 700 KB tới upload được đọc rồi bị từ chối bởi kiểm tra PNG; upload thư mục `femalePerson` dưới tên `my-person` qua HTTP, hiện ngay, dùng được và gán được; upload chỉ 4 pose thì `walk3` dùng `idle`; xóa bộ đang dùng thì về `default`. `OFFICE_TEST_PORT=4410 npm test`: 223 test, 218 pass, 5 skip (chỉ chạy trên macOS/Linux), 0 fail.
+
+**Kiểm tra thật trên máy (server tạm cổng 4410, Chrome headless qua DevTools cổng 4411)**: trên `appearance.html`, chọn 4 file của `robot` với tên nhân vật `tinman` → lưới 14 ô, 10 ô "dùng thay: idle", lưu bộ `solo`; chọn thư mục bộ `giangho` (hai nhân vật `femalePerson`, `zombie`) → tên bộ tự điền `giangho`, 28 ô, bỏ qua 2 `interact.png`, ảnh đi bộ đổi khung theo đồng hồ; lưu xong thẻ bộ hiện "Nguồn: tải lên"; xóa `solo` qua nút trên thẻ. Không lỗi console (ngoài `favicon.ico` 404 có sẵn).
+
+**Quyết định**
+- Đường action dùng tiền tố của module `/appearance/assets/{upload,commit,delete}` (như mọi action khác của module) thay vì `/assets/...`, để không lẫn với cây file tĩnh `/assets/`.
+- Commit mặc định gộp (giữ pose và nhân vật cũ không gửi lại, đúng bước 2), thêm `replace: true` (ô "Thay toàn bộ bộ cũ") vì chủ nhân muốn upload "tạo hoặc thay" cả bộ và đây là cách duy nhất để bỏ một nhân vật khỏi bộ trên trang.
+- Upload chặt hơn bộ thả tay: mọi nhân vật trong lần commit phải đủ 4 pose bắt buộc (bộ thả tay chỉ cần một nhân vật hợp lệ).
+- Theo bố cục bộ, tên bộ chỉ cần khác `default` (không phân biệt hoa thường vì chỉ nhận chữ thường); `maleperson` không còn là tên bộ gốc nên được nhận làm tên bộ, còn `malePerson` là tên nhân vật hợp lệ trong bộ (để chép nhân vật gốc).
+- Nguồn "upload" được nhận biết bằng file `.uploaded` (danh mục bỏ qua file chấm), không cần thêm trường vào cấu hình.
+- Tab hiện có tên "Nhân vật" (phase 2); khung upload nằm ngay dưới danh sách bộ trong tab này.
+
+**Còn lại trên máy thật**: không.

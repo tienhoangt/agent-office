@@ -42,6 +42,31 @@
         <div class="ap-sets" id="ap-sets" role="list"></div>
         <p class="muted small" id="ap-set-note" hidden></p>
       </div>
+      <div class="card ap-card" id="ap-upload">
+        <div class="section-head"><span data-i18n="AgentOffice.Appearance.Upload.Title">Tải lên bộ nhân vật</span></div>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Upload.Note">Chọn thư mục của cả bộ (mỗi nhân vật một thư mục con), thư mục của một nhân vật, hoặc từng file PNG.</p>
+        <div class="ap-up-row">
+          <label class="ap-field"><span data-i18n="AgentOffice.Appearance.Upload.SetName">Tên bộ</span>
+            <input id="ap-up-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" list="ap-up-sets" data-i18n-placeholder="AgentOffice.Appearance.Upload.SetNamePlaceholder" placeholder="vd: giangho"></label>
+          <datalist id="ap-up-sets"></datalist>
+          <label class="ap-field"><span data-i18n="AgentOffice.Appearance.Upload.CharName">Nhân vật cho các file chọn lẻ</span>
+            <input id="ap-up-char" type="text" maxlength="40" autocomplete="off" spellcheck="false" data-i18n-placeholder="AgentOffice.Appearance.Upload.CharNamePlaceholder" placeholder="vd: hiepkhach"></label>
+        </div>
+        <div class="ap-up-row">
+          <button class="btn" id="ap-up-pick-files" type="button" data-i18n="AgentOffice.Appearance.Upload.PickFiles">Chọn file PNG</button>
+          <button class="btn" id="ap-up-pick-folder" type="button" data-i18n="AgentOffice.Appearance.Upload.PickFolder">Chọn thư mục</button>
+          <input id="ap-up-files" type="file" accept="image/png" multiple hidden>
+          <input id="ap-up-folder" type="file" webkitdirectory multiple hidden>
+          <button class="btn" id="ap-up-clear" type="button" data-i18n="AgentOffice.Appearance.Upload.Clear">Bỏ chọn</button>
+        </div>
+        <label class="ap-check"><input id="ap-up-replace" type="checkbox"> <span data-i18n="AgentOffice.Appearance.Upload.Replace">Thay toàn bộ bộ cũ</span></label>
+        <p class="muted small" id="ap-up-skipped" hidden></p>
+        <div class="ap-up-chars" id="ap-up-chars"></div>
+        <div class="ap-up-row">
+          <button class="btn primary" id="ap-up-save" type="button" data-i18n="AgentOffice.Appearance.Upload.Save">Lưu bộ</button>
+          <span class="muted small" id="ap-up-note" aria-live="polite"></span>
+        </div>
+      </div>
       <div class="ap-grid">
         <div class="card ap-card">
           <div class="section-head"><span data-i18n="AgentOffice.Appearance.Types.Title">Theo loại subagent</span></div>

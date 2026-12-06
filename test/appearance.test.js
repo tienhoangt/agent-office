@@ -417,11 +417,11 @@ function request(pathname, headers = {}) {
   });
 }
 
-test('server: a pack copied into data/assets shows up within 10 s and is served immutable', { timeout: 40000 }, async () => {
-  const tmp = mkTmp('office-app-srv-');
+// A real server on the test port with a temp home and data folder.
+function startServer(tmp) {
   const env = { ...process.env, PORT: String(PORT), USERPROFILE: tmp, HOME: tmp,
     CLAUDE_OFFICE_DATA_DIR: path.join(tmp, 'data'), CLAUDE_OFFICE_PROJECTS_DIR: path.join(tmp, 'projects'), CLAUDE_OFFICE_ROOTS: tmp };
-  const child = await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const c = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     c.stdout.on('data', d => { out += d; if (out.includes('running at')) resolve(c); });
@@ -429,6 +429,27 @@ test('server: a pack copied into data/assets shows up within 10 s and is served 
     c.on('exit', code => reject(new Error(`server exited ${code}: ${out}`)));
     setTimeout(() => reject(new Error(`server did not start: ${out}`)), 15000).unref();
   });
+}
+async function stopServer(child) {
+  child.kill();
+  await new Promise(r => child.once('exit', r));
+}
+// POST with a JSON body (or a raw string), answers { status, json }.
+function post(p, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const data = typeof body === 'string' ? body : JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: p,
+      headers: { Host: `127.0.0.1:${PORT}`, 'Content-Type': 'application/json', ...headers } }, res => {
+      let t = ''; res.on('data', c => { t += c; }); res.on('end', () => { let json = null; try { json = JSON.parse(t || '{}'); } catch { /* not JSON */ } resolve({ status: res.statusCode, json }); });
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+test('server: a pack copied into data/assets shows up within 10 s and is served immutable', { timeout: 40000 }, async () => {
+  const tmp = mkTmp('office-app-srv-');
+  const child = await startServer(tmp);
   try {
     const token = fs.readFileSync(path.join(tmp, '.claude', '.office-page-token'), 'utf8').trim();
     const auth = { 'x-office-token': token };
@@ -471,15 +492,6 @@ test('server: a pack copied into data/assets shows up within 10 s and is served 
     assert.strictEqual(cfg.json.config.characterSet, 'default');
 
     // Switch the cast through the page action: the snapshot names the set shown.
-    const post = (p, body, headers) => new Promise((resolve, reject) => {
-      const data = JSON.stringify(body);
-      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: p,
-        headers: { Host: `127.0.0.1:${PORT}`, 'Content-Type': 'application/json', ...headers } }, res => {
-        let t = ''; res.on('data', c => { t += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(t || '{}') }));
-      });
-      req.on('error', reject);
-      req.end(data);
-    });
     assert.strictEqual((await post('/appearance/character-set', { set: 'test-pack' }, {})).status, 403, 'page token needed');
     assert.strictEqual((await post('/appearance/character-set', { set: 'nope' }, auth)).status, 400);
     assert.strictEqual((await post('/appearance/character-set', { set: 'test-pack' }, auth)).status, 200);
@@ -487,8 +499,67 @@ test('server: a pack copied into data/assets shows up within 10 s and is served 
     assert.strictEqual(after.characterSet, 'test-pack');
     assert.strictEqual(after.scheduler, 'robot');
   } finally {
-    child.kill();
-    await new Promise(r => child.once('exit', r));
+    await stopServer(child);
+  }
+});
+
+test('server: upload a character folder as a set over HTTP; body limits per action', { timeout: 60000 }, async () => {
+  const tmp = mkTmp('office-app-srv-up-');
+  const child = await startServer(tmp);
+  try {
+    const token = fs.readFileSync(path.join(tmp, '.claude', '.office-page-token'), 'utf8').trim();
+    const auth = { 'x-office-token': token };
+    // 1 MB for an upload request, 64 KB for every other action.
+    const big = JSON.stringify({ data: 'A'.repeat(2 * 1024 * 1024) });
+    assert.strictEqual((await post('/appearance/assets/upload', big, auth)).status, 413);
+    assert.strictEqual((await post('/move', big, auth)).status, 413);
+    assert.strictEqual((await post('/move', JSON.stringify({ data: 'A'.repeat(100 * 1024) }), auth)).status, 413);
+    const mid = await post('/appearance/assets/upload', { kind: 'characters', pack: 'x', uploadId: 'a'.repeat(16), file: 'hero/idle.png', data: 'A'.repeat(700 * 1024) }, auth);
+    assert.strictEqual(mid.status, 400, 'under the 1 MB body limit: read, then refused by the PNG check');
+    assert.strictEqual(mid.json.errorKey, 'AgentOffice.Appearance.Error.BadPng');
+    assert.strictEqual((await post('/appearance/assets/upload', {}, {})).status, 403, 'page token needed');
+
+    // The shipped femalePerson folder as the character of a new set "my-person" (extras like
+    // interact.png are not poses and are left out, as the page does).
+    const src = path.join(BUILTIN, 'femalePerson');
+    const uploadId = 'b'.repeat(16);
+    for (const f of fs.readdirSync(src).filter(n => appearance.POSES.includes(n.slice(0, -4)))) {
+      const r = await post('/appearance/assets/upload', { kind: 'characters', pack: 'my-person', uploadId,
+        file: `femalePerson/${f}`, data: fs.readFileSync(path.join(src, f)).toString('base64') }, auth);
+      assert.strictEqual(r.status, 200, `${f}: ${JSON.stringify(r.json)}`);
+      assert.ok(!r.json.warning, 'the shipped sprites are 3:4');
+    }
+    let packs = (await request('/appearance/packs', auth)).json.packs;
+    assert.ok(!packs.some(p => p.id === 'my-person'), 'not listed before commit');
+    assert.strictEqual((await post('/appearance/assets/commit', { kind: 'characters', pack: 'my-person', uploadId }, auth)).status, 200);
+    packs = (await request('/appearance/packs', auth)).json.packs;
+    const set = packs.find(p => p.id === 'my-person');
+    assert.ok(set && set.valid, 'listed and valid right after commit');
+    assert.strictEqual(set.source, 'upload');
+    const img = await request(set.characters[0].urls.walk3);
+    assert.strictEqual(img.status, 200);
+    assert.ok(img.buf.equals(fs.readFileSync(path.join(src, 'walk3.png'))));
+    assert.strictEqual((await post('/appearance/character-set', { set: 'my-person' }, auth)).status, 200);
+    assert.strictEqual((await post('/appearance/character', { scope: 'type', key: 'tester', pack: 'femalePerson' }, auth)).status, 200);
+    assert.strictEqual((await request('/state')).json.appearance.characterSet, 'my-person');
+
+    // Only the four required poses: walking and cheering use idle.
+    const four = 'c'.repeat(16);
+    for (const p of appearance.REQUIRED_POSES) {
+      await post('/appearance/assets/upload', { kind: 'characters', pack: 'my-person', uploadId: four,
+        file: `walker/${p}.png`, data: fs.readFileSync(path.join(src, `${p}.png`)).toString('base64') }, auth);
+    }
+    assert.strictEqual((await post('/appearance/assets/commit', { kind: 'characters', pack: 'my-person', uploadId: four }, auth)).status, 200);
+    const walker = (await request('/appearance/packs', auth)).json.packs.find(p => p.id === 'my-person').characters.find(c => c.id === 'walker');
+    assert.ok(walker.valid);
+    assert.match(walker.urls.walk3, /\/walker\/idle\.png\?v=/);
+    assert.strictEqual((await request(walker.urls.walk3)).status, 200);
+
+    // Delete through the page action: the set in use falls back to the default set.
+    assert.strictEqual((await post('/appearance/assets/delete', { kind: 'characters', pack: 'my-person' }, auth)).status, 200);
+    assert.strictEqual((await request('/state')).json.appearance.characterSet, 'default');
+  } finally {
+    await stopServer(child);
   }
 });
 
@@ -704,4 +775,246 @@ test('the appearance page builds untrusted text with textContent only and its ke
     const text = fs.readFileSync(path.join(ROOT, 'public', 'locales', `${lang}.js`), 'utf8');
     for (const k of keys) assert.ok(text.includes(`'${k}'`), `${k} in ${lang}`);
   }
+});
+
+// ---------- uploads ----------
+const upload = (body) => appearance.actions['/appearance/assets/upload'](body);
+const commit = (body) => appearance.actions['/appearance/assets/commit'](body);
+const remove = (body) => appearance.actions['/appearance/assets/delete'](body);
+let idSeq = 0;
+const newUploadId = () => `up${String(++idSeq).padStart(14, '0')}`;
+// Sends the given files ({ 'hero/idle.png': buf }) as one upload; returns its id and the answers.
+async function sendAll(pack, files, uploadId = newUploadId(), kind = 'characters') {
+  const answers = [];
+  for (const [file, buf] of Object.entries(files)) {
+    answers.push((await upload({ kind, pack, uploadId, file, data: buf.toString('base64') })).body);
+  }
+  return { uploadId, answers };
+}
+const fourPoses = (char, png = makePng({ w: 96, h: 128 })) =>
+  Object.fromEntries(appearance.REQUIRED_POSES.map(p => [`${char}/${p}.png`, png]));
+const userSet = id => appearance.getCatalog().find(e => !e.builtin && e.kind === 'characters' && e.id === id);
+const errKey = e => e && e.i18n && e.i18n.key;
+const rejectsWith = (p, key, what) => assert.rejects(p, e => { assert.strictEqual(errKey(e), key, what); return true; });
+
+test('upload: bad files, names and set names are refused with a clear reason; nothing is staged for them', async () => {
+  const data = mkTmp('office-app-up-bad-');
+  initModule(data);
+  await appearance.rescan();
+  const id = newUploadId();
+  const send = (over) => upload({ kind: 'characters', pack: 'my-set', uploadId: id, file: 'hero/idle.png', data: makePng().toString('base64'), ...over });
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const badCrc = makePng(); badCrc[badCrc.length - 20] ^= 0xff;
+  const png = (b) => ({ data: b.toString('base64') });
+  const cases = [
+    [png(jpg), 'AgentOffice.Appearance.Error.BadPng', 'not-png', 'a JPG renamed to .png'],
+    [png(makePng({ w: 1024, h: 1024 })), 'AgentOffice.Appearance.Error.BadPng', 'dimensions', '1024x1024'],
+    [png(badCrc), 'AgentOffice.Appearance.Error.BadPng', 'bad-crc', 'bad CRC'],
+    [png(makePng({ trailing: Buffer.from('<html>') })), 'AgentOffice.Appearance.Error.BadPng', 'trailing-data', 'bytes after IEND'],
+    [png(makePng({ before: [chunk('acTL', Buffer.alloc(8))] })), 'AgentOffice.Appearance.Error.BadPng', 'animated', 'APNG'],
+    [{ data: 'not base64!' }, 'AgentOffice.Appearance.Error.BadPng', 'not-png', 'not base64'],
+    [{ data: 'A'.repeat(800 * 1024) }, 'AgentOffice.Appearance.Error.BadPng', 'too-large', 'over 512 KB'],
+    [{ file: 'hero/dance.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'unknown pose'],
+    [{ file: 'hero/IDLE.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'pose in upper case'],
+    [{ file: 'idle.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'a set file needs its character'],
+    [{ file: 'con/idle.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'character named as a device'],
+    [{ file: '../hero/idle.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'path out'],
+    [{ file: 'a/b/idle.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'nested folder'],
+    [{ pack: 'default' }, 'AgentOffice.Appearance.Error.BadName', null, 'the built-in set name'],
+    [{ pack: 'Default' }, 'AgentOffice.Appearance.Error.BadName', null, 'built-in name in another case'],
+    [{ pack: 'aux' }, 'AgentOffice.Appearance.Error.BadName', null, 'Windows device'],
+    [{ pack: 'COM1' }, 'AgentOffice.Appearance.Error.BadName', null, 'Windows device, upper case'],
+    [{ pack: '../x' }, 'AgentOffice.Appearance.Error.BadName', null, 'path out'],
+    [{ kind: 'sounds' }, 'AgentOffice.Appearance.Error.BadKind', null, 'kind'],
+    [{ uploadId: 'short' }, 'AgentOffice.Appearance.Error.UploadGone', null, 'upload id shape'],
+    [{ kind: 'emotes', file: 'hero/idea.png' }, 'AgentOffice.Appearance.Error.BadFile', null, 'emote packs have no characters'],
+  ];
+  for (const [over, key, reason, what] of cases) {
+    await assert.rejects(send(over), e => {
+      assert.strictEqual(errKey(e), key, what);
+      if (reason) assert.strictEqual(e.i18n.args.reason.key, `AgentOffice.Appearance.Png.${reason.replace(/(^|-)(\w)/g, (m, d, c) => c.toUpperCase())}`, what);
+      return true;
+    });
+  }
+  assert.deepStrictEqual(fs.readdirSync(path.join(data, 'assets', 'characters')), [], 'nothing staged for refused files');
+  // Two spellings of one character in one upload would be one folder on NTFS.
+  await send({});
+  await rejectsWith(send({ file: 'Hero/back.png' }), 'AgentOffice.Appearance.Error.CaseClash');
+  // The same upload id for another set is refused.
+  await rejectsWith(send({ pack: 'other-set' }), 'AgentOffice.Appearance.Error.UploadGone');
+  await rejectsWith(commit({ kind: 'characters', pack: 'my-set', uploadId: newUploadId() }), 'AgentOffice.Appearance.Error.UploadGone');
+});
+
+test('upload: a set is invisible until commit, then listed whole and served; missing poses use stand-ins', async () => {
+  const data = mkTmp('office-app-up-ok-');
+  initModule(data);
+  await appearance.rescan();
+  const files = { ...fourPoses('hero'), ...fourPoses('sage', makePng({ w: 32, h: 32 })), 'hero/walk0.png': makePng({ w: 96, h: 128 }) };
+  const { uploadId, answers } = await sendAll('my-person', files);
+  assert.ok(answers.slice(0, 4).every(a => !a.warning), '96x128 is the shipped ratio');
+  assert.ok(answers.slice(4, 8).every(a => a.warningKey === 'AgentOffice.Appearance.Upload.Ratio'), 'other ratios are accepted with a warning');
+  assert.deepStrictEqual(answers[4].width, 32);
+
+  await appearance.rescan();
+  assert.strictEqual(userSet('my-person'), undefined, 'nothing listed before commit');
+  assert.ok(fs.readdirSync(path.join(data, 'assets', 'characters')).every(n => n.startsWith('.staging-')));
+
+  const rev = appearance.getRev();
+  await commit({ kind: 'characters', pack: 'my-person', uploadId });
+  assert.ok(appearance.getRev() > rev);
+  const set = userSet('my-person');
+  assert.ok(set, 'listed right after commit, without waiting for the settle window');
+  assert.strictEqual(set.valid, true);
+  assert.strictEqual(set.source, 'upload');
+  assert.deepStrictEqual(set.characters.map(c => [c.id, c.valid]), [['hero', true], ['sage', true]]);
+  const hero = set.characters.find(c => c.id === 'hero');
+  assert.match(hero.urls.walk5, /\/hero\/walk0\.png\?v=/, 'missing walk frames use walk0');
+  assert.match(set.characters.find(c => c.id === 'sage').urls.walk5, /\/sage\/idle\.png\?v=/, 'no walk at all: idle');
+  assert.match(hero.urls.cheer1, /\/hero\/idle\.png\?v=/);
+  assert.ok(fs.readFileSync(path.join(data, 'assets', 'characters', 'my-person', 'hero', 'walk0.png')).equals(files['hero/walk0.png']));
+  assert.strictEqual((await callRoute(hero.urls.idle.split('?')[0])).status, 200);
+  assert.ok(!fs.readdirSync(path.join(data, 'assets', 'characters')).some(n => n.startsWith('.')), 'no staging or trash left');
+  await rejectsWith(commit({ kind: 'characters', pack: 'my-person', uploadId }), 'AgentOffice.Appearance.Error.UploadGone', 'an upload commits once');
+
+  // The set can be put in use and its characters assigned.
+  await appearance.actions['/appearance/character-set']({ set: 'my-person' });
+  await appearance.actions['/appearance/character']({ scope: 'type', key: 'tester', pack: 'sage' });
+  assert.strictEqual(appearance.getConfig().characters.byType.tester, 'sage');
+
+  // A character missing a required pose: refused as a whole, the staging folder removed.
+  const short = await sendAll('short-set', { 'hero/idle.png': makePng(), 'hero/back.png': makePng() });
+  await assert.rejects(commit({ kind: 'characters', pack: 'short-set', uploadId: short.uploadId }), e => {
+    assert.strictEqual(errKey(e), 'AgentOffice.Appearance.Error.MissingPose');
+    assert.strictEqual(e.i18n.args.character, 'hero');
+    return true;
+  });
+  assert.ok(!fs.readdirSync(path.join(data, 'assets', 'characters')).some(n => n.startsWith('.')));
+  assert.strictEqual(userSet('short-set'), undefined);
+});
+
+test('upload: sending a set in use again swaps it whole at commit; replace drops what was not sent', async () => {
+  const data = mkTmp('office-app-up-swap-');
+  initModule(data);
+  await appearance.rescan();
+  const all = Object.fromEntries(appearance.POSES.map(p => [`hero/${p}.png`, makePng({ w: 96, h: 128 })]));
+  await commit({ kind: 'characters', pack: 'cast', uploadId: (await sendAll('cast', { ...all, ...fourPoses('sage') })).uploadId });
+  await appearance.actions['/appearance/character-set']({ set: 'cast' });
+  const before = userSet('cast').characters.find(c => c.id === 'hero').urls;
+
+  // A new idle only: until commit the catalog keeps the old set with all 14 poses.
+  const { uploadId } = await sendAll('cast', { 'hero/idle.png': makePng({ w: 48, h: 64 }) });
+  await appearance.rescan();
+  assert.deepStrictEqual(userSet('cast').characters.find(c => c.id === 'hero').urls, before);
+  await commit({ kind: 'characters', pack: 'cast', uploadId });
+  const after = userSet('cast');
+  const hero = after.characters.find(c => c.id === 'hero');
+  assert.notStrictEqual(hero.urls.idle, before.idle, 'the new idle has a new URL');
+  for (const p of appearance.POSES) assert.match(hero.urls[p], new RegExp(`/hero/${p}\\.png\\?v=`), `${p} kept as its own file`);
+  assert.deepStrictEqual(after.characters.map(c => c.id), ['hero', 'sage'], 'characters not sent are kept');
+  assert.strictEqual(appearance.snapshot().appearance.characterSet, 'cast', 'still in use, never fell back');
+
+  // replace: the upload is the whole set.
+  const rep = await sendAll('cast', fourPoses('ninja'));
+  await commit({ kind: 'characters', pack: 'cast', uploadId: rep.uploadId, replace: true });
+  assert.deepStrictEqual(userSet('cast').characters.map(c => c.id), ['ninja']);
+  assert.deepStrictEqual(fs.readdirSync(path.join(data, 'assets', 'characters', 'cast')).sort(), ['.uploaded', 'ninja']);
+});
+
+test('upload: a busy rename is retried; one that never frees leaves the old set in place', async () => {
+  const data = mkTmp('office-app-up-busy-');
+  initModule(data);
+  await appearance.rescan();
+  await commit({ kind: 'characters', pack: 'held', uploadId: (await sendAll('held', fourPoses('hero'))).uploadId });
+  const chars = path.join(data, 'assets', 'characters');
+  const realRename = fs.promises.rename;
+  const busy = () => Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+  try {
+    // Busy twice, then free: the commit goes through.
+    let fails = 2;
+    fs.promises.rename = async (a, b) => { if (fails > 0) { fails--; throw busy(); } return realRename(a, b); };
+    const one = await sendAll('held', { 'hero/walk0.png': makePng() });
+    await commit({ kind: 'characters', pack: 'held', uploadId: one.uploadId });
+    assert.strictEqual(fails, 0);
+    assert.ok(userSet('held').characters[0].files.some(f => f.file === 'walk0.png'));
+
+    // The new folder never renames in: the old one is put back, nothing half-done stays.
+    fs.promises.rename = async (a, b) => { if (path.basename(a).startsWith('.staging-')) throw busy(); return realRename(a, b); };
+    const two = await sendAll('held', fourPoses('other'));
+    await rejectsWith(commit({ kind: 'characters', pack: 'held', uploadId: two.uploadId }), 'AgentOffice.Appearance.Error.Busy');
+    assert.deepStrictEqual(fs.readdirSync(chars), ['held']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(chars, 'held')).sort(), ['.uploaded', 'hero']);
+
+    // The old folder itself is held: nothing moves at all.
+    fs.promises.rename = async () => { throw busy(); };
+    const three = await sendAll('held', fourPoses('third'));
+    await rejectsWith(commit({ kind: 'characters', pack: 'held', uploadId: three.uploadId }), 'AgentOffice.Appearance.Error.Busy');
+    assert.deepStrictEqual(fs.readdirSync(chars), ['held']);
+    await appearance.rescan();
+    assert.deepStrictEqual(userSet('held').characters.map(c => [c.id, c.valid]), [['hero', true]]);
+  } finally {
+    fs.promises.rename = realRename;
+  }
+});
+
+test('upload: the 50-set quota counts the result of the commit', async () => {
+  const data = mkTmp('office-app-up-quota-');
+  initModule(data);
+  for (let i = 0; i < 50; i++) writePack(path.join(data, 'assets', 'characters', `q-${String(i).padStart(2, '0')}`, 'a'));
+  await appearance.rescan();
+  const extra = await sendAll('zz-new', fourPoses('hero'));
+  await rejectsWith(commit({ kind: 'characters', pack: 'zz-new', uploadId: extra.uploadId }), 'AgentOffice.Appearance.Error.Quota');
+  assert.strictEqual(userSet('zz-new'), undefined);
+  // Replacing a set already counted is fine: one out, one in.
+  const again = await sendAll('q-00', fourPoses('hero'));
+  await commit({ kind: 'characters', pack: 'q-00', uploadId: again.uploadId });
+  assert.strictEqual(userSet('q-00').valid, true);
+});
+
+test('delete: user sets go, broken ones too; the set in use falls back to default; built-ins stay', async () => {
+  const data = mkTmp('office-app-del-');
+  initModule(data);
+  const chars = path.join(data, 'assets', 'characters');
+  writePack(path.join(chars, 'good', 'hero'));
+  writePack(path.join(chars, 'broken', 'hero'), ['idle']);
+  writePack(path.join(chars, 'Bad Name', 'hero'));
+  writePack(path.join(data, 'assets', 'emotes', 'my-emotes'), ['idea']);
+  await appearance.rescan();
+  await appearance.actions['/appearance/character-set']({ set: 'good' });
+  await appearance.saveConfig({ ...appearance.getConfig(), theme: { ...appearance.getConfig().theme, emotes: 'my-emotes' } });
+
+  for (const body of [{ kind: 'characters', pack: 'default' }, { kind: 'characters', pack: 'nope' }, { kind: 'characters', pack: '..' },
+    { kind: 'characters', pack: '../characters/good' }, { kind: 'characters', pack: 42 }]) {
+    await rejectsWith(remove(body), 'AgentOffice.Appearance.Error.NotFound', JSON.stringify(body));
+  }
+  await rejectsWith(remove({ kind: 'sounds', pack: 'good' }), 'AgentOffice.Appearance.Error.BadKind');
+
+  assert.strictEqual(userSet('broken').valid, false);
+  await remove({ kind: 'characters', pack: 'broken' });
+  await remove({ kind: 'characters', pack: 'Bad Name' });
+  const rev = appearance.getRev();
+  await remove({ kind: 'characters', pack: 'good' });
+  assert.ok(appearance.getRev() > rev);
+  await remove({ kind: 'emotes', pack: 'my-emotes' });
+  assert.deepStrictEqual(fs.readdirSync(chars), []);
+  assert.strictEqual(appearance.getConfig().characterSet, 'default', 'the deleted set is no longer the one chosen');
+  assert.strictEqual(appearance.getConfig().theme.emotes, null);
+  assert.deepStrictEqual(appearance.getCatalog().filter(e => !e.builtin), []);
+  assert.ok(appearance.getCatalog().some(e => e.builtin && e.id === 'default'));
+  assert.ok(fs.existsSync(path.join(BUILTIN, 'robot', 'idle.png')));
+});
+
+test('scan: staging and trash folders older than an hour are removed, fresh ones kept', async () => {
+  const data = mkTmp('office-app-sweep-');
+  initModule(data);
+  const chars = path.join(data, 'assets', 'characters');
+  const old = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+  for (const name of ['.staging-abcdefabcdefabcd', '.trash-0123456789abcdef']) {
+    writePack(path.join(chars, name, 'hero'));
+    fs.utimesSync(path.join(chars, name), old, old);
+  }
+  writePack(path.join(chars, '.staging-ffffffffffffffff', 'hero'));
+  fs.mkdirSync(path.join(chars, '.keep-me'));
+  fs.utimesSync(path.join(chars, '.keep-me'), old, old);
+  await appearance.rescan();
+  assert.deepStrictEqual(fs.readdirSync(chars).sort(), ['.keep-me', '.staging-ffffffffffffffff']);
 });
