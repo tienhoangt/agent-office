@@ -420,9 +420,14 @@ showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'charac
 
 // ---------- "Văn phòng" tab ----------
 const PRESET_KEYS = { default: 'AgentOffice.Appearance.Office.Preset.Default', light: 'AgentOffice.Appearance.Office.Preset.Light',
-  night: 'AgentOffice.Appearance.Office.Preset.Night' };
+  night: 'AgentOffice.Appearance.Office.Preset.Night', kiemhiep: 'AgentOffice.Appearance.Office.Preset.Kiemhiep' };
 const FLOOR_KEYS = { plain: 'AgentOffice.Appearance.Office.Floor.Plain', tile: 'AgentOffice.Appearance.Office.Floor.Tile',
-  wood: 'AgentOffice.Appearance.Office.Floor.Wood', check: 'AgentOffice.Appearance.Office.Floor.Check' };
+  wood: 'AgentOffice.Appearance.Office.Floor.Wood', check: 'AgentOffice.Appearance.Office.Floor.Check',
+  stone: 'AgentOffice.Appearance.Office.Floor.Stone' };
+// Packs that ship with the code (lib/appearance.js BUILTIN_IDS), by id.
+const BUILTIN_PACK_KEYS = { kiemhiep: 'AgentOffice.Appearance.Pack.Builtin.Kiemhiep' };
+// Theme bundles (lib/appearance.js BUNDLES): the whole office look in one switch.
+const BUNDLE_KEYS = { default: 'AgentOffice.Appearance.Bundle.Default', kiemhiep: 'AgentOffice.Appearance.Bundle.Kiemhiep' };
 const VAR_KEYS = { '--bg': 'AgentOffice.Appearance.Office.Var.Bg', '--low': 'AgentOffice.Appearance.Office.Var.Low',
   '--surface': 'AgentOffice.Appearance.Office.Var.Surface', '--high': 'AgentOffice.Appearance.Office.Var.High',
   '--primary': 'AgentOffice.Appearance.Office.Var.Primary', '--primary-box': 'AgentOffice.Appearance.Office.Var.PrimaryBox',
@@ -536,8 +541,10 @@ function renderPackCard(kind) {
 
   const sel = el('select');
   sel.append(new Option(t('AgentOffice.Appearance.Pack.Builtin'), ''));
+  const shipped = allPacks.filter(p => p.kind === kind && p.builtin && p.valid && own(BUILTIN_PACK_KEYS, p.id));
+  for (const p of shipped) sel.append(new Option(t(BUILTIN_PACK_KEYS[p.id]), p.id));
   for (const p of packs.filter(x => x.valid)) sel.append(new Option(p.id, p.id));
-  if (cur && !packs.some(p => p.id === cur && p.valid)) sel.append(new Option(t('AgentOffice.Appearance.Missing', { id: cur }), cur));
+  if (cur && !shipped.some(p => p.id === cur) && !packs.some(p => p.id === cur && p.valid)) sel.append(new Option(t('AgentOffice.Appearance.Missing', { id: cur }), cur));
   sel.value = cur || '';
   sel.addEventListener('change', () => act('/appearance/theme', { [kind]: sel.value || null }));
   const field = el('label', 'ap-field');
@@ -650,8 +657,28 @@ async function savePack(kind) {
   }
 }
 
+// The bundle switch: the bundle the saved look matches (the server says which), or "custom" once
+// anything was edited after a switch. A switch overwrites room names and colours, so it asks first.
+function renderBundle() {
+  const active = typeof config.bundle === 'string' && own(BUNDLE_KEYS, config.bundle) ? config.bundle : null;
+  $('ap-bundle').replaceChildren(...Object.entries(BUNDLE_KEYS).map(([id, key]) => {
+    const b = button(t(key));
+    b.classList.toggle('active', id === active);
+    b.setAttribute('aria-pressed', String(id === active));
+    b.addEventListener('click', () => {
+      if (id === active || !confirm(t('AgentOffice.Appearance.Bundle.Confirm', { name: t(key) }))) return;
+      roomsDirty = false; // the room table shows the bundle's names, not an old draft
+      act('/appearance/bundle', { bundle: id });
+    });
+    return b;
+  }));
+  $('ap-bundle-state').textContent = active
+    ? t('AgentOffice.Appearance.Bundle.Active', { name: t(BUNDLE_KEYS[active]) }) : t('AgentOffice.Appearance.Bundle.Custom');
+}
+
 function renderOffice() {
   if (!config) return;
+  renderBundle();
   renderTheme();
   renderPreview();
   renderPackCard('furniture');

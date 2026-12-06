@@ -8,6 +8,8 @@
 .ap-card { padding: 16px; gap: 10px; }
 .ap-card .section-head { margin-top: 0; }
 .ap-card p { margin: 0; }
+.ap-bundle-switch { flex: none; }
+.ap-bundle-switch button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--primary); }
 
 .ap-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ap-table th { text-align: left; font: 500 11px var(--mono); color: var(--outline); padding: 4px 6px; border-bottom: 1px solid var(--line); }

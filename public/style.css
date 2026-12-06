@@ -47,6 +47,17 @@
   --primary: #8AB4FF; --primary-box: #2F5BD3; --on-primary-box: #E3ECFF; --t-violet: #8AB4FF;
   --wood: #1F2633; --floor: #161C27; --wall: #05070A;
 }
+/* Wuxia: aged parchment and lacquered wood, ink-black text, cinnabar accent, jade and gold. Text and
+   status colours keep at least 4.5:1 on every surface (--highest included). */
+:root.theme-kiemhiep {
+  --bg: #EFE4CC; --lowest: #FBF5E6; --low: #E8DABD; --surface: #E3D4B4; --high: #DACAA6; --highest: #D0BC94;
+  --text: #2A1D14; --muted: #523F2C; --outline: #5F4935; --line: #C4AD84;
+  --primary: #8A2318; --primary-box: #9E2F22; --on-primary-box: #FFF6E5; --t-violet: #622C5B;
+  --wood: #B8915F; --floor: #A39783; --wall: #4A3424; --ink: #1E1610;
+  --t-blue: #184E70; --t-orange: #783C04; --t-green: #1F523B; --t-gray: #4B463F; --t-red: #8C1D12;
+  --err-text: #87170D; --ok-text: #1C5235; --hover: #DACAA6; --term-bg: #FBF5E6;
+}
+:root.theme-kiemhiep .btn:disabled, :root.theme-kiemhiep .icon-btn.send:disabled { opacity: .6; }
 :root.theme-night .room { filter: brightness(.78) saturate(.8); }
 :root.theme-night .room.dept { filter: brightness(.7) saturate(.45); }
 :root.theme-night .room.dept.taken { filter: brightness(.82) saturate(.8); }
@@ -231,6 +242,11 @@ button { font: inherit; color: inherit; }
 .floor-check {
   background-image: conic-gradient(rgba(255, 255, 255, .07) 25%, transparent 0 50%, rgba(255, 255, 255, .07) 0 75%, transparent 0);
   background-size: 40px 40px;
+}
+/* Flagstones in running bond: shaded stones and dark joints over --floor. */
+.floor-stone {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='64'%3E%3Cg stroke='rgba(0,0,0,.28)' stroke-width='2'%3E%3Crect x='2' y='2' width='44' height='28' rx='4' fill='rgba(255,255,255,.08)'/%3E%3Crect x='50' y='2' width='44' height='28' rx='4' fill='rgba(0,0,0,.05)'/%3E%3Crect x='-22' y='34' width='44' height='28' rx='4' fill='rgba(0,0,0,.07)'/%3E%3Crect x='26' y='34' width='44' height='28' rx='4' fill='rgba(255,255,255,.05)'/%3E%3Crect x='74' y='34' width='44' height='28' rx='4' fill='rgba(0,0,0,.07)'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 96px 64px;
 }
 #office > div { position: absolute; inset: 0; }
 #rooms > div, #furniture > div { position: absolute; }

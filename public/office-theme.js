@@ -4,8 +4,8 @@
 // only through textContent, never through an HTML or CSS string.
 'use strict';
 
-const OFFICE_PRESETS = ['default', 'light', 'night'];
-const OFFICE_FLOORS = ['plain', 'tile', 'wood', 'check'];
+const OFFICE_PRESETS = ['default', 'light', 'night', 'kiemhiep'];
+const OFFICE_FLOORS = ['plain', 'tile', 'wood', 'check', 'stone'];
 const OFFICE_THEME_VARS = ['--bg', '--low', '--surface', '--high', '--primary', '--primary-box', '--floor', '--wall', '--line'];
 const OFFICE_ROOM_KEYS = ['hall', 'dept0', 'dept1', 'dept2', 'dept3', 'dept4', 'dept5'];
 // Built-in room colours (a room whose colour is null keeps its one).
@@ -31,7 +31,7 @@ function officeRoomColor(appearance, key) {
   return Object.hasOwn(OFFICE_ROOM_COLORS, key) ? OFFICE_ROOM_COLORS[key] : '#999999';
 }
 
-// The preset as a class on <html> (theme-light, theme-night; none for default) and each allowed
+// The preset as a class on <html> (theme-light, theme-night, theme-kiemhiep; none for default) and each allowed
 // colour override as an inline variable; an override no longer set is removed.
 function applyOfficeTheme(theme) {
   const root = document.documentElement;
@@ -79,7 +79,7 @@ function officeEmoteUrl(name, urls) {
   return officeUrlOf(urls, n) || `/assets/emotes/${n}.png`;
 }
 
-// The floor pattern class of the office map (floor-plain, floor-tile, floor-wood, floor-check).
+// The floor pattern class of the office map (floor-plain, floor-tile, floor-wood, floor-check, floor-stone).
 function applyOfficeFloor(el, theme) {
   const floor = theme && OFFICE_FLOORS.includes(theme.floor) ? theme.floor : 'plain';
   for (const f of OFFICE_FLOORS) el.classList.toggle(`floor-${f}`, f === floor);

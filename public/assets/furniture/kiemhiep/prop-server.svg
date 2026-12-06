@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 28">
+  <rect x="3" y="2" width="3" height="25" rx="1" fill="#5C3A21" stroke="#2A1D14" stroke-width="0.8"/>
+  <rect x="30" y="2" width="3" height="25" rx="1" fill="#5C3A21" stroke="#2A1D14" stroke-width="0.8"/>
+  <rect x="2" y="6" width="32" height="2.4" rx="0.8" fill="#7E5232" stroke="#2A1D14" stroke-width="0.6"/>
+  <rect x="2" y="22" width="32" height="3" rx="0.8" fill="#7E5232" stroke="#2A1D14" stroke-width="0.6"/>
+  <line x1="10" y1="4.5" x2="10" y2="23" stroke="#9C6B43" stroke-width="1.2"/>
+  <path d="M10 0.8l1.6 4h-3.2z" fill="#C9CED2" stroke="#5E646A" stroke-width="0.4"/>
+  <circle cx="10" cy="5.6" r="1.2" fill="#B8432F"/>
+  <rect x="15.4" y="3" width="1.2" height="15" fill="#D7DCE0" stroke="#5E646A" stroke-width="0.3"/>
+  <rect x="13.5" y="17.8" width="5" height="1.3" rx="0.4" fill="#C9A04A"/>
+  <rect x="15.5" y="19.1" width="1" height="3.4" fill="#2A1D14"/>
+  <line x1="22" y1="7" x2="22" y2="23" stroke="#9C6B43" stroke-width="1.2"/>
+  <path d="M22 1.8q4.6 1.2 4.2 6.8l-4.2-0.6z" fill="#C9CED2" stroke="#5E646A" stroke-width="0.4"/>
+  <circle cx="22" cy="8.6" r="1" fill="#B8432F"/>
+  <line x1="27.2" y1="3" x2="27.2" y2="23" stroke="#7E5232" stroke-width="1.6"/>
+  <path d="M26.4 4.5h1.6M26.4 20.5h1.6" stroke="#C9A04A" stroke-width="1"/>
+</svg>
