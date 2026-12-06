@@ -2150,9 +2150,16 @@ document.addEventListener('focusout', e => { if (e.target.tagName === 'SELECT') 
 // =====================================================================
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
   activeTab = b.dataset.tab;
+  b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // the tab row may be scrolled sideways
   renderAll();
   if (activeTab === 'log') $('d-log').scrollTop = $('d-log').scrollHeight; // newest line in view
 }));
+// A mouse wheel scrolls a tab row that does not fit sideways.
+document.querySelectorAll('.tabs').forEach(row => row.addEventListener('wheel', e => {
+  if (row.scrollWidth <= row.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  row.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false }));
 $('attn-filter').addEventListener('click', () => { filterKey = filterKey === 'attention' ? 'all' : 'attention'; renderAll(); });
 $('machine-filter').addEventListener('change', e => { machineFilter = e.target.value; e.target.blur(); renderAll(); });
 $('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });

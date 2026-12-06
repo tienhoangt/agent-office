@@ -190,9 +190,14 @@ button { font: inherit; color: inherit; }
 .state-chip.violet { color: var(--t-violet); }
 .state-chip.red { color: var(--t-red); }
 
-.tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 8px; background: var(--lowest); border: 1px solid var(--line); }
+.tabs {
+  display: flex; gap: 4px; padding: 4px; border-radius: 8px; background: var(--lowest); border: 1px solid var(--line);
+  overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; /* one row; scrolls sideways in a narrow panel */
+}
+.tabs::-webkit-scrollbar { height: 4px; }
+.tabs::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }
 .tabs button {
-  flex: 1 1 auto; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; /* wraps to a second row in a narrow panel */
+  flex: 1 0 auto; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; cursor: pointer;
   color: var(--muted); font-size: 13px; font-weight: 600; line-height: 18px; white-space: nowrap;
 }
 .tabs button:hover { color: var(--text); }
