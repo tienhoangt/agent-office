@@ -281,7 +281,8 @@ test('the server checks signatures, freshness and replays, and signs its answers
     assert.strictEqual(hook.out, '');
     assert.strictEqual((await request('GET', '/state')).json.agents.find(a => a.id === 'claude:srv-hook').status, 'working');
   } finally {
-    server.kill();
-    fs.rmSync(home, { recursive: true, force: true });
+    // Wait for the process to go: on Windows its open folder handles make the delete fail.
+    if (server.exitCode === null) await new Promise(r => { server.once('exit', r); server.kill(); });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   }
 });
