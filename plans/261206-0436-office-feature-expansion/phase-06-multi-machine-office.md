@@ -1,7 +1,7 @@
 ---
 phase: 6
 title: "Gom nhiều máy vào một office"
-status: todo
+status: in-progress
 priority: P2
 effort: "2-2.5d"
 dependencies: [1, 2]
@@ -97,3 +97,24 @@ Các phiên Claude ở máy khác hiện trên cùng một office, mỗi phiên 
 - Rủi ro: lộ file `machines.json` hoặc file khóa. Mức này tương đương hook token hiện nay. Thu hồi trên trang có hiệu lực ngay.
 - Rủi ro: hai máy có đồng hồ lệch nhau. Server dùng thời điểm nó nhận sự kiện.
 - Rollback: không đặt `CLAUDE_OFFICE_TAILNET_ADDR` và không thêm máy nào thì hành vi giống hệt hiện nay.
+
+## Kết quả khi làm (2026-12-06)
+
+**Đã làm:**
+- `lib/machines.js`: danh sách máy (`data/machines.json`, ghi atomic, ACL chỉ user hiện tại qua `icacls /inheritance:r /grant:r` trước khi đổi tên file tạm), khóa 32 byte, thu hồi có hiệu lực ngay, mã máy `^[a-z0-9-]{1,32}$` khác `local` và không cấp lại; file khóa tải về (`office-machine-key`, JSON `{kind, machine, key}`); kiểm tra dải `100.64.0.0/10` và giao diện Tailscale; module trang (`GET /machines`, `POST /machines/add`, `/machines/revoke`, snapshot chỉ có `{id, name, revoked}`).
+- `hooks/send-event.cjs`: có `~/.claude/.office-machine-key` thì ký bằng khóa máy và gửi `X-Office-Machine`; đích loopback (SSH `-L`) hoặc `100.x` chỉ khi có giao diện Tailscale; không gửi PID, marker, socket nhận tin ở chế độ máy khác; 403 báo "office từ chối máy này". Bộ hẹn giờ thoát 4 s chỉ chạy khi file là hook (trước đây `require` file này trong test làm tiến trình test thoát sau 4 s).
+- `server.js` (sửa cục bộ): `handleHookRequest` chọn khóa theo `X-Office-Machine` (chỉ `/event`, `/event/ack`; `/event/socket` và route setup từ chối), ký trả lời bằng đúng khóa; `sanitizeEvent(raw, machine)` bỏ `transcript_path`, giữ `cwd` dạng chữ ≤ 260; không đọc header PID/marker; sự kiện máy khác xếp theo giờ office nhận; `requireClaude` (kill, resume) từ chối phiên máy khác bằng `AgentOffice.Error.RemoteMachine` ngay trong `killSession`/`resumeSession`; chat/dừng mềm dùng `requireHookSession`; socket nhận tin chỉ cho phiên cục bộ; `recentSessions` chỉ phiên cục bộ; `/session/new {resume}` nhận cả session key; listener tailnet (`CLAUDE_OFFICE_TAILNET_ADDR`) chỉ trả lời `POST /event` và `/event/ack` có khóa máy, còn lại 404; `exitOnListenError` dùng chung cho server chính và listener tailnet; `machines.html` trong `TOKEN_PAGES`.
+- `public/app.js`: nhãn máy (thẻ sidebar, tooltip trên bản đồ, dòng model ở chi tiết), bộ lọc theo máy (`#machine-filter`, chỉ hiện khi có phiên máy khác), ẩn Kill, không liệt kê phiên máy khác để mở lại, ẩn nút "Mở lại" trong chat; mọi chuỗi từ máy khác qua `textContent`/`title`.
+- `public/machines.html`, `public/machines.js` (link từ mục "Máy khác" của Thiết lập), khóa i18n ở cả ba locale, `docs/multi-machine.md`, README, `docs/labels-i18n.md`.
+
+**Test:** `test/machines.test.js` 16 test (khóa sai, khóa A xưng B, khóa đã thu hồi; cùng `session_id` hai máy; spy `fs.openSync` và `child_process` nạp bằng `-r` trong server thật, có đối chứng cục bộ; kill/resume qua `/session/kill`, `/session/new`, `/session/message`; chat ký đúng máy, ack, dừng mềm; listener tailnet 404; hook từ chối IP LAN, tên miền, `100.x` khi không có Tailscale; chuỗi `<svg onload=…>`; hook thật chạy như máy B; cổng tailnet bị chiếm hoặc địa chỉ sai thì thoát). `npm test` (cổng 4430): 231 test, 226 pass, 5 skip, 0 fail.
+
+**Thử thật trên máy này:** `claude -p` thật (haiku) với hook chạy như "máy B" (home riêng có file khóa) gửi tới office cổng 4430: phiên hiện `claude@laptop-b:<id>`, không PID, không transcript; tin chat gửi lúc Bash đang chạy được giao ở PostToolUse kế tiếp (Claude trích lại đúng tin, inbox `delivered`); dừng mềm chặn tool kế tiếp (`StoppedFromOffice`); `/session/kill` trả `RemoteMachine`; danh sách phiên đã rời có `canReopen: false`. Edge headless: tên máy và `cwd` dạng `<svg onload=alert(1)>` hiện dạng chữ trên bản đồ, bộ lọc máy và trang Máy khác.
+
+**Quyết định:**
+- Listener tailnet nhận cả `POST /event/ack` (không chỉ `/event`), vì thiếu ack thì tin chat qua hook bị giao lại tới 3 lần rồi báo lỗi. Ack cũng phải có chữ ký khóa máy.
+- Để thử listener trên một máy, `CLAUDE_OFFICE_TAILNET_ADDR` nhận thêm địa chỉ `127.x` khác `127.0.0.1` (không ra ngoài được); địa chỉ khác dải Tailscale thì server thoát.
+- Trang Máy khác được link từ mục mới trong Thiết lập (như trang Giao diện), không thêm vào thanh điều hướng của mọi trang.
+- `lastSeen` ghi xuống đĩa tối đa mỗi 60 s (khởi động lại có thể mất phút cuối).
+
+**Còn lại trên máy thật thứ hai:** chạy `ssh -N -L 4317:127.0.0.1:4317 <office-host>` từ một máy khác thật và kiểm tra nhãn máy, chat, dừng mềm, Kill/Mở lại bị chặn; thử Tailscale thật (`CLAUDE_OFFICE_TAILNET_ADDR`, hook ở máy kia với giao diện Tailscale).

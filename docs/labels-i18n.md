@@ -1,6 +1,6 @@
 # Nhãn hiển thị và file resource
 
-Mọi chữ người dùng thấy trên các trang (`index.html`, `tasks.html`, `sources.html`, `appearance.html`, `settings.html`) đi qua khóa resource dạng `AgentOffice.<Vùng>.<Tên>`. Trang tra khóa rồi hiện chữ của ngôn ngữ đang chọn. Nội dung của người dùng (prompt, tên phiên, tên công việc, đường dẫn, mô tả subagent) không bao giờ bị dịch.
+Mọi chữ người dùng thấy trên các trang (`index.html`, `tasks.html`, `sources.html`, `appearance.html`, `settings.html`, `machines.html`) đi qua khóa resource dạng `AgentOffice.<Vùng>.<Tên>`. Trang tra khóa rồi hiện chữ của ngôn ngữ đang chọn. Nội dung của người dùng (prompt, tên phiên, tên công việc, đường dẫn, mô tả subagent) không bao giờ bị dịch.
 
 - Bộ tra khóa: [`public/i18n.js`](../public/i18n.js).
 - File resource: [`public/locales/`](../public/locales/): `vi.js` (mặc định), `en.js` và `kiemhiep.js` (giọng kiếm hiệp cho vui). Ba file có đúng cùng một bộ khóa.
@@ -53,5 +53,5 @@ Server đọc chính `public/locales/vi.js` (qua [`lib/labels.js`](../lib/labels
 
 1. Chép `public/locales/vi.js` thành `public/locales/<mã>.js` và đổi `window.OFFICE_LOCALES.vi` thành `window.OFFICE_LOCALES['<mã>']`.
 2. Dịch các giá trị, giữ nguyên khóa và chỗ giữ chỗ `{...}`. Nhãn nên ngắn như bản tiếng Việt (nút, chip, bong bóng có chỗ hẹp).
-3. Thêm `<script src="/locales/<mã>.js"></script>` vào `public/index.html`, `public/tasks.html`, `public/sources.html` `public/appearance.html` và `public/settings.html`, sau `i18n.js`.
+3. Thêm `<script src="/locales/<mã>.js"></script>` vào `public/index.html`, `public/tasks.html`, `public/sources.html`, `public/appearance.html`, `public/settings.html` và `public/machines.html`, sau `i18n.js`.
 4. Chạy `node --test test/i18n.test.js`.

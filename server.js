@@ -72,6 +72,7 @@ const { sessionsToRemove } = require('./lib/session-liveness');
 const { sessionKey, parseSessionKey, isSessionKey } = require('./lib/session-key');
 const { createHistory, loadOfficeState, createStateSaver, dayFormatter } = require('./lib/history');
 const { createWorkerPool, createSessionIndex } = require('./lib/session-index');
+const machines = require('./lib/machines');
 const SERVER_STARTED_AT = Date.now();
 // Setup (lib/setup.js): data/office-config.json, read again whenever the file changes (the CLI writes
 // it directly). Precedence everywhere: environment variable > config > the old default.
@@ -1083,8 +1084,8 @@ function noteSessionLeft(c) {
 function removeSession(key) {
   const c = agents.get(key);
   if (c) noteSessionLeft(c);
-  // Only a Claude session can be reopened with --resume.
-  if (c && c.cwd && c.provider === 'claude') {
+  // Only a local Claude session can be reopened with --resume.
+  if (c && c.cwd && isLocalClaude(c)) {
     const i = recentSessions.findIndex(r => r.sessionKey === key);
     if (i >= 0) recentSessions.splice(i, 1);
     const info = c.transcript ? transcripts.get(c.transcript) : null;
@@ -1119,8 +1120,17 @@ const removeExternalSession = id => externalSessions.remove(id);
 // Actions that drive a claude process (chat, resume, kill, stop) refuse other providers here, not
 // only by hiding buttons on the page.
 const CLAUDE_ONLY = 'AgentOffice.Error.ClaudeOnly';
+// A Claude session on another machine (lib/machines.js) is only watched, chatted with through its
+// hooks and soft-stopped: no kill, no reopen, no inbox socket, no file of its own.
+const remoteError = c => labelError('AgentOffice.Error.RemoteMachine', { machine: machineStore.nameOf(c.machine) || c.machine });
 function requireClaude(c) {
+  if (c && c.provider === 'claude' && !isLocalClaude(c)) throw remoteError(c);
   if (c && !isLocalClaude(c)) throw labelError(CLAUDE_ONLY);
+  return c;
+}
+// Chat (through the hook inbox) and soft stop: any Claude session that sends hook events.
+function requireHookSession(c) {
+  if (c && c.provider !== 'claude') throw labelError(CLAUDE_ONLY);
   return c;
 }
 
@@ -1187,6 +1197,8 @@ const IS_WINDOWS = process.platform === 'win32';
 //   post fake events to /event.
 const PAGE_TOKEN = loadToken(path.join(os.homedir(), '.claude', '.office-page-token'), 24, 'page token');
 const HOOK_TOKEN = loadToken(path.join(os.homedir(), '.claude', '.office-hook-token'), 32, 'hook token');
+// Keys of the other machines (lib/machines.js), data/machines.json.
+const machineStore = machines.createMachineStore({ file: path.join(DATA_DIR, 'machines.json') });
 
 // Reads a hex token of `bytes` random bytes from file, or writes a new one when the file is
 // missing or malformed.
@@ -1226,6 +1238,7 @@ const { findClaudePid, processInfo, processState: claudeProcessState } = platfor
 // it as X-Office-Claude-Pid); a newer value replaces an older one. Without it, walk up from the
 // hook's parent. Runs after the hook got its answer.
 async function trackClaudePid(claude, headers) {
+  if (!isLocalClaude(claude)) return; // a pid of another machine or CLI means nothing here
   if (!agents.has(claude.id)) return; // the session already left (e.g. SessionEnd)
   // One claude process per session: a pid another session already has is a wrong match.
   const usable = pid => (pid && !coordinators().some(o => o !== claude && o.pid === pid) ? pid : null);
@@ -1821,7 +1834,7 @@ function sendJson(res, code, obj) {
 }
 
 // Pages that get the page token, compared on the resolved, lower-cased path.
-const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html', 'settings.html']);
+const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html', 'settings.html', 'machines.html']);
 
 function serveStatic(res, pathname) {
   let urlPath;
@@ -1919,19 +1932,27 @@ function cleanToolInput(raw) {
   return out;
 }
 
-function sanitizeEvent(raw) {
+// cwd of a session on another machine: display only (never opened, never a launch folder).
+const REMOTE_CWD_MAX = 260;
+const remoteCwd = v => (typeof v === 'string' && v ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, REMOTE_CWD_MAX) || undefined : undefined);
+
+// machine: 'local' for this machine's hooks, else the id whose key verified the request. An event
+// of another machine keeps no path the office could open: no transcript, cwd as text only.
+function sanitizeEvent(raw, machine = 'local') {
+  const remote = machine !== 'local';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('payload must be a JSON object');
   const sessionId = raw.session_id;
   if (sessionId !== undefined && !(typeof sessionId === 'string' && SESSION_ID.test(sessionId))) throw new Error('invalid session_id');
   const agentId = raw.agent_id ?? undefined;
   if (agentId !== undefined && !(typeof agentId === 'string' && AGENT_ID.test(agentId))) throw new Error('invalid agent_id');
   return {
-    // Hooks posting to /event run on this machine and are Claude Code's (see eventKey).
-    provider: 'claude', machine: 'local',
+    // Hooks posting to /event are Claude Code's; the machine comes from the verified key (see eventKey).
+    provider: 'claude', machine,
     hook_event_name: textField(raw.hook_event_name, 64) || textField(raw.event, 64),
     session_id: sessionId,
-    cwd: typeof raw.cwd === 'string' && raw.cwd.length <= PATH_MAX && isLocalAbsolute(raw.cwd) ? raw.cwd : undefined,
-    transcript_path: transcriptPath(raw.transcript_path),
+    cwd: remote ? remoteCwd(raw.cwd)
+      : typeof raw.cwd === 'string' && raw.cwd.length <= PATH_MAX && isLocalAbsolute(raw.cwd) ? raw.cwd : undefined,
+    transcript_path: remote ? undefined : transcriptPath(raw.transcript_path),
     tool_name: textField(raw.tool_name, 128),
     tool_use_id: textField(raw.tool_use_id, 128),
     agent_id: agentId,
@@ -1952,9 +1973,12 @@ function sanitizeEvent(raw) {
 // Origin or cross-site Sec-Fetch-Site header (which browsers add and the hook never sends) is
 // refused, as is a non-JSON content type. The hook token itself never travels: requests are
 // signed, and every answer is signed back so the hook only acts on what this server said.
+// Another machine signs with its own key and names itself in X-Office-Machine; only the routes that
+// pass { machines: true } take such requests, and { machinesOnly: true } (the tailnet listener)
+// takes nothing else. onEvent(body, nonce, machine): machine is 'local' or the verified id.
 const replayGuard = hookAuth.createReplayGuard({ startedAt: SERVER_STARTED_AT });
 let oldHookLogged = false;
-function handleHookRequest(req, res, onEvent) {
+function handleHookRequest(req, res, onEvent, { machines: allowMachines = false, machinesOnly = false } = {}) {
   if (req.headers.origin !== undefined) return sendJson(res, 403, { error: 'origin not allowed' });
   const site = req.headers['sec-fetch-site'];
   if (site !== undefined && site !== 'none') return sendJson(res, 403, { error: 'cross-site request' });
@@ -1969,54 +1993,70 @@ function handleHookRequest(req, res, onEvent) {
     return sendJson(res, 403, { error: 'hook protocol' });
   }
   if (typeof auth === 'string') return sendJson(res, 403, { error: auth });
+  const claimed = req.headers['x-office-machine'];
+  let machine = 'local';
+  let key = HOOK_TOKEN;
+  if (claimed !== undefined) {
+    if (!allowMachines && !machinesOnly) return sendJson(res, 403, { error: 'local hooks only' });
+    key = machineStore.keyFor(String(claimed));
+    if (!key) return sendJson(res, 403, { error: 'unknown machine' });
+    machine = String(claimed);
+  } else if (machinesOnly) {
+    return sendJson(res, 403, { error: 'machine key required' });
+  }
   readJson(req, res, MAX_BODY, (body, raw) => {
-    if (!hookAuth.sigEquals(auth.sig, hookAuth.signRequest(HOOK_TOKEN, auth.ts, auth.nonce, raw))) {
+    if (!hookAuth.sigEquals(auth.sig, hookAuth.signRequest(key, auth.ts, auth.nonce, raw))) {
       return sendJson(res, 403, { error: 'bad hook signature' });
     }
     const fresh = replayGuard.check(auth.ts, auth.nonce);
     if (fresh) return sendJson(res, 403, { error: fresh });
-    const reply = onEvent(body, auth.nonce);
-    sendSigned(res, auth.nonce, reply);
+    if (machine !== 'local') machineStore.seen(machine);
+    const reply = onEvent(body, auth.nonce, machine);
+    sendSigned(res, auth.nonce, reply, key);
   });
 }
 
-// A 200 answer signed for the request with this nonce.
-function sendSigned(res, nonce, obj) {
+// A 200 answer signed for the request with this nonce, with the key that verified the request.
+function sendSigned(res, nonce, obj, key) {
   if (res.headersSent || res.writableEnded) return;
   const text = JSON.stringify(obj);
   res.writeHead(200, {
     'Content-Type': 'application/json; charset=utf-8',
-    'X-Office-Reply-Auth': hookAuth.signReply(HOOK_TOKEN, nonce, text),
+    'X-Office-Reply-Auth': hookAuth.signReply(key, nonce, text),
   });
   res.end(text);
 }
 
 // POST /event: one hook event.
-function handleHookPost(req, res) {
-  const t0 = hookStartTime(req.headers['x-office-hook-t0']);
-  handleHookRequest(req, res, (body, nonce) => {
+function handleHookPost(req, res, { machinesOnly = false } = {}) {
+  const hookT0 = hookStartTime(req.headers['x-office-hook-t0']);
+  handleHookRequest(req, res, (body, nonce, machine) => {
+    const remote = machine !== 'local';
     // The doctor's hook round trip: noted by probe id (lib/setup-routes.js), never an agent.
-    if (body.hook_event_name === 'OfficeSetupProbe') return setupRoutes.recordProbe(body);
+    if (!remote && body.hook_event_name === 'OfficeSetupProbe') return setupRoutes.recordProbe(body);
     const started = performance.now();
-    const event = sanitizeEvent(body);
+    const event = sanitizeEvent(body, machine);
+    // Another machine's clock may differ: its events are ordered by when they arrive here.
+    const t0 = remote ? Date.now() : hookT0;
     const { claude, hookOutput, inboxIds } = handleEvent(event, t0, nonce);
     perf.handleMs.add(performance.now() - started);
     const present = agents.has(claude.id); // false when the event was SessionEnd
     // Launch marker of a session opened by the office (see openSession): the first value stays.
-    const marker = String(req.headers['x-office-marker'] || '');
+    const marker = remote ? '' : String(req.headers['x-office-marker'] || '');
     if (present && !claude.marker && LAUNCH_MARKER.test(marker)) claude.marker = marker;
     if (present) emitModules(claude);
     // SessionStart hooks first look up the claude pid (async, ~1 s): not a round trip Claude waits on.
-    if (t0 && event.hook_event_name !== 'SessionStart') perf.hookRoundTripMs.add(Date.now() - t0);
-    if (present) inBackground('claude pid lookup', trackClaudePid(claude, req.headers));
+    if (hookT0 && !remote && event.hook_event_name !== 'SessionStart') perf.hookRoundTripMs.add(Date.now() - hookT0);
+    // Pid headers of another machine are never read.
+    if (present && !remote) inBackground('claude pid lookup', trackClaudePid(claude, req.headers));
     const reply = { ok: true };
     if (hookOutput) reply.hook = hookOutput;
     if (inboxIds && inboxIds.length) reply.inboxIds = inboxIds;
     // Asks the SessionStart hook for the session's inbox address, now that this answer proves the
     // server knows the hook token (the hook checks the signature before sending anything).
-    if (event.hook_event_name === 'SessionStart' && present && SOCKET_ON && claude.provider === 'claude') reply.socket = true;
+    if (event.hook_event_name === 'SessionStart' && present && SOCKET_ON && isLocalClaude(claude)) reply.socket = true;
     return reply;
-  });
+  }, { machines: true, machinesOnly });
 }
 
 // POST /event/socket {session_id, socket, token}: the inbox address of a Claude session. Kept in
@@ -2039,22 +2079,23 @@ function handleSocketPost(req, res) {
 
 // POST /event/ack {session_id, ids, nonce}: the hook printed the messages it got in the answer to
 // the request with that nonce. Only that session's messages, only that issue.
-function handleAckPost(req, res) {
-  handleHookRequest(req, res, body => {
+function handleAckPost(req, res, { machinesOnly = false } = {}) {
+  handleHookRequest(req, res, (body, nonce, machine) => {
     const sid = body.session_id;
     if (typeof sid !== 'string' || !SESSION_ID.test(sid)) throw new Error('invalid session_id');
     if (!Array.isArray(body.ids) || body.ids.length > 20 || !body.ids.every(i => typeof i === 'string' && /^[a-f0-9]{8}$/.test(i))) {
       throw new Error('invalid ids');
     }
     if (typeof body.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(body.nonce)) throw new Error('invalid nonce');
-    const n = inbox.ack(claudeId(sid), body.ids, body.nonce);
+    const key = sessionKey({ provider: 'claude', machine, sessionId: sid });
+    const n = inbox.ack(key, body.ids, body.nonce);
     if (n) {
-      const c = agents.get(claudeId(sid));
+      const c = agents.get(key);
       if (c) addLog(c, msg('AgentOffice.Log.InboxDelivered', { n, ids: body.ids.map(i => `#${i}`).join(', ') }), c.status);
       broadcast();
     }
     return { ok: true, acked: n };
-  });
+  }, { machines: true, machinesOnly });
 }
 
 // X-Office-Hook-T0: when the hook process started (epoch ms). Used to measure the hook round trip
@@ -2101,14 +2142,14 @@ function chatSession(id) {
   id = typeof id === 'string' ? id : '';
   if (!id) throw labelError('AgentOffice.Error.SessionIdMissing');
   const raw = /^[\w.-]{1,128}$/.test(id);
-  const c = requireClaude(ownerOf(agents.get(id) || (raw ? agents.get(claudeId(id)) : null)));
+  const c = requireHookSession(ownerOf(agents.get(id) || (raw ? agents.get(claudeId(id)) : null)));
   if (externalSessions.hasSessionId(id)) throw labelError(CLAUDE_ONLY);
   const pick = (x, live) => ({ live, sessionKey: x.sessionKey, sessionId: x.sessionId, provider: x.provider, machine: x.machine || 'local',
     name: x.name, cwd: x.cwd, pid: x.pid, pidCreated: x.pidCreated, transcript: x.transcript });
   if (c) return pick(c, c);
   const key = raw ? claudeId(id) : isSessionKey(id) ? id : null;
   const r = key && findLeft(key);
-  if (r) return pick(requireClaude(r), null);
+  if (r) return pick(requireHookSession(r), null);
   const indexed = key && indexedSession(key);
   if (indexed) return indexed;
   throw labelError('AgentOffice.Error.SessionNotFound');
@@ -2195,7 +2236,8 @@ async function queueMessage(c, text, { watchSilence }) {
   takeMessageSlot(c.sessionKey);
   const m = inbox.add(c.sessionKey, text, { watchSilence });
   let via = 'hook';
-  const target = SOCKET_ON ? messagingSockets.get(c.sessionKey) : null;
+  // Claude Code's inbox socket is a pipe on this machine: only ever for a local session.
+  const target = SOCKET_ON && isLocalClaude(c) ? messagingSockets.get(c.sessionKey) : null;
   if (target && await writeToSocket(target, inboxWrap(m))) {
     inbox.markSocket(c.sessionKey, m.id);
     via = 'socket';
@@ -2228,6 +2270,8 @@ async function sendSessionMessage(body) {
   if (!text) throw labelError('AgentOffice.Error.EmptyMessage');
   if (text.length > MESSAGE_MAX) throw labelError('AgentOffice.Error.MessageTooLong', { n: MESSAGE_MAX });
   let processGone = false;
+  // Another machine: only its hooks can take the message (no pid, no folder of this machine).
+  if (INBOX_ON && s.live && !isLocalClaude(s)) return { body: await queueMessage(s.live, text, { watchSilence: false }) };
   if (INBOX_ON && s.live) {
     checkSessionRoot(s);
     const proc = s.pid ? await claudeProcessState(s.pid, s.pidCreated) : 'unknown';
@@ -2275,7 +2319,7 @@ async function pageAction(pathname, body) {
       return { body: { room: c.room } };
     }
     case '/session/stop': {
-      const c = requireClaude(coordinatorOf(body.id));
+      const c = requireHookSession(coordinatorOf(body.id));
       if (c.status !== 'working' && !list().some(s => s.parent === c.id && s.status === 'working')) {
         throw labelError('AgentOffice.Error.NothingToStop');
       }
@@ -2295,7 +2339,7 @@ async function pageAction(pathname, body) {
       if (prompt.length > MESSAGE_MAX) throw labelError('AgentOffice.Error.PromptTooLong', { n: MESSAGE_MAX });
       if (body.resume) {
         const resume = String(body.resume);
-        if (!UUID.test(resume)) throw labelError('AgentOffice.Error.BadSessionId');
+        if (!UUID.test(resume) && !isSessionKey(resume)) throw labelError('AgentOffice.Error.BadSessionId');
         const s = chatSession(resume);
         await resumeSession(s, prompt);
         return { body: { opened: true, dir: s.cwd } };
@@ -2740,7 +2784,8 @@ if (history.enabled) {
 //   handleRaw(req, res, pathname) -> true if it answered     (e.g. incoming webhooks)
 //   snapshot() -> fields merged into the live snapshot
 //   onSessionStart(coordinator)                               a new Claude session appeared
-const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance'), setupRoutes];
+const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance'), setupRoutes,
+  machines.createMachinesModule(machineStore)];
 const moduleActions = new Map();
 const moduleLimits = new Map();
 const moduleGets = new Map();
@@ -2779,19 +2824,52 @@ function emitModules(claude) {
 // A port already in use (another office, or another program) must stop this process: running on
 // without a listener would look alive and do nothing. No other port is tried.
 // Errors after that (e.g. a failed accept) are logged and the office keeps running.
-let listening = false;
-server.on('error', e => {
-  if (listening) { console.error('server error (kept running):', (e && e.message) || e); return; }
-  if (e && e.code === 'EADDRINUSE') {
-    console.error(`Cổng ${PORT} đang bị chiếm (${HOST}). Kiểm tra tiến trình giữ cổng bằng: netstat -ano | findstr :${PORT}`);
-  } else {
-    console.error(`Không mở được cổng ${PORT}:`, (e && e.message) || e);
+// Used by the main server and by the tailnet listener alike.
+function exitOnListenError(srv, host) {
+  let listening = false;
+  srv.once('listening', () => { listening = true; });
+  srv.on('error', e => {
+    if (listening) { console.error('server error (kept running):', (e && e.message) || e); return; }
+    if (e && e.code === 'EADDRINUSE') {
+      console.error(`Cổng ${PORT} đang bị chiếm (${host}). Kiểm tra tiến trình giữ cổng bằng: netstat -ano | findstr :${PORT}`);
+    } else {
+      console.error(`Không mở được cổng ${PORT} (${host}):`, (e && e.message) || e);
+    }
+    process.exit(1);
+  });
+}
+exitOnListenError(server, HOST);
+
+// Tailscale (docs/multi-machine.md): CLAUDE_OFFICE_TAILNET_ADDR=100.x.y.z opens a second listener on
+// that address that takes signed hook requests of other machines (POST /event and its /event/ack)
+// and nothing else: no page, no state, no action. The main server and LOCAL_HOSTS do not change.
+// A 127.x address other than the main one is also accepted (never reachable from outside; lets the
+// listener be tested on one machine).
+const TAILNET_ADDR = process.env.CLAUDE_OFFICE_TAILNET_ADDR || '';
+if (TAILNET_ADDR) {
+  if (!machines.isTailnetIp(TAILNET_ADDR) && !(machines.isLoopbackIp(TAILNET_ADDR) && TAILNET_ADDR !== HOST)) {
+    console.error(`CLAUDE_OFFICE_TAILNET_ADDR phải là địa chỉ Tailscale (100.64.0.0/10) của máy này, không phải "${TAILNET_ADDR}"`);
+    process.exit(1);
   }
-  process.exit(1);
-});
+  const tailnet = http.createServer((req, res) => {
+    securityHeaders(res);
+    req.on('error', () => {});
+    res.on('error', () => {});
+    try {
+      const pathname = String(req.url || '').split('?')[0];
+      if (req.method === 'POST' && pathname === '/event') return handleHookPost(req, res, { machinesOnly: true });
+      if (req.method === 'POST' && pathname === '/event/ack') return handleAckPost(req, res, { machinesOnly: true });
+      sendJson(res, 404, { error: 'not found' });
+    } catch (e) {
+      console.error('tailnet request failed:', (e && e.stack) || e);
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal error' }); else res.destroy();
+    }
+  });
+  exitOnListenError(tailnet, TAILNET_ADDR);
+  tailnet.listen(PORT, TAILNET_ADDR, () => console.log(`Tailnet listener (hook events only) at http://${TAILNET_ADDR}:${PORT}/event`));
+}
 
 server.listen(PORT, HOST, () => {
-  listening = true;
   setupRoutes.onListening(); // data/server.pid
   console.log(`Claude Office running at http://${HOST}:${PORT}`);
 });

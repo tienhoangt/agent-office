@@ -348,6 +348,8 @@ select {
 .topbar .chips { flex: 1 1 auto; min-width: 0; margin: 0 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .topbar .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; white-space: nowrap; }
+.topbar .machine-filter { flex: none; width: auto; max-width: 160px; }
+.topbar .machine-filter[hidden] { display: none; }
 .brand, .usage, .topbar .btn, .icon-btn, .conn { flex: none; white-space: nowrap; }
 @media (max-width: 1250px) { .usage-bar, .usage-label { display: none; } }
 

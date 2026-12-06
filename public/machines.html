@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title data-i18n="AgentOffice.Machines.DocTitle">Máy khác · AgentOffice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+<div class="set-app">
+  <header class="topbar set-top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✦</div>
+      <div>
+        <div class="title">AgentOffice</div>
+        <div class="subtitle" data-i18n="AgentOffice.Machines.Subtitle">Gom phiên Claude của máy khác</div>
+      </div>
+    </div>
+    <nav class="chips set-views" aria-label="Chuyển chế độ xem" data-i18n-aria-label="AgentOffice.Nav.Label">
+      <a class="chip" href="/"><span aria-hidden="true">▦</span><span data-i18n="AgentOffice.Nav.Map">Sơ đồ phòng</span></a>
+      <a class="chip" href="/tasks.html"><span aria-hidden="true">☑</span><span data-i18n="AgentOffice.Nav.Tasks">Bảng công việc</span></a>
+      <a class="chip" href="/sources.html"><span aria-hidden="true">⇄</span><span data-i18n="AgentOffice.Nav.Sources">Kết nối nguồn</span></a>
+      <a class="chip" href="/settings.html"><span aria-hidden="true">⚙</span><span data-i18n="AgentOffice.Nav.Settings">Thiết lập</span></a>
+    </nav>
+    <span class="set-spacer"></span>
+  </header>
+
+  <main class="set-main">
+    <nav class="card set-toc" aria-label="Máy khác" data-i18n-aria-label="AgentOffice.Machines.Title">
+      <a href="#machines" data-i18n="AgentOffice.Machines.ListTitle">Danh sách máy</a>
+      <a href="#setup" data-i18n="AgentOffice.Machines.Setup.Title">Cài ở máy kia</a>
+    </nav>
+
+    <div class="set-sections">
+      <section class="card set-card" id="machines" aria-labelledby="machines-title">
+        <h2 id="machines-title" data-i18n="AgentOffice.Machines.Title">Máy khác</h2>
+        <p class="muted small" data-i18n="AgentOffice.Machines.Intro">Phiên Claude ở máy khác gửi sự kiện tới office qua SSH tunnel hoặc Tailscale.</p>
+        <form class="set-row" id="add-form">
+          <label class="set-field"><span data-i18n="AgentOffice.Machines.NameLabel">Tên máy</span>
+            <input id="add-name" type="text" maxlength="64" required autocomplete="off" placeholder="Ví dụ: Laptop công ty" data-i18n-placeholder="AgentOffice.Machines.NamePlaceholder"></label>
+          <button class="btn primary" id="add-btn" type="submit" data-i18n="AgentOffice.Machines.Add">Thêm máy</button>
+        </form>
+        <div class="set-note" id="note" role="status"></div>
+        <ul class="set-list" id="list"></ul>
+      </section>
+
+      <section class="card set-card" id="setup" aria-labelledby="setup-title">
+        <h2 id="setup-title" data-i18n="AgentOffice.Machines.Setup.Title">Cài ở máy kia</h2>
+        <ol class="small">
+          <li data-i18n="AgentOffice.Machines.Setup.Key">Chép file khóa vừa tải sang máy kia, đặt thành ~/.claude/.office-machine-key.</li>
+          <li data-i18n="AgentOffice.Machines.Setup.Hooks">Ở máy kia, cài repo AgentOffice và hook của Claude Code như trên máy office.</li>
+          <li data-i18n="AgentOffice.Machines.Setup.Ssh">SSH: ở máy kia chạy ssh -N -L 4317:127.0.0.1:4317 &lt;máy-office&gt;.</li>
+          <li data-i18n="AgentOffice.Machines.Setup.Tailscale">Tailscale: máy office đặt CLAUDE_OFFICE_TAILNET_ADDR=100.x.y.z.</li>
+        </ol>
+        <p class="muted small" data-i18n="AgentOffice.Machines.Setup.Docs">Chi tiết: docs/multi-machine.md</p>
+      </section>
+    </div>
+  </main>
+</div>
+<script src="/i18n.js"></script>
+<script src="/locales/vi.js"></script>
+<script src="/locales/en.js"></script>
+<script src="/locales/kiemhiep.js"></script>
+<script src="/machines.js"></script>
+</body>
+</html>
