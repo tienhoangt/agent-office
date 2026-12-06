@@ -1077,6 +1077,8 @@ function renderDetail(agents, lounge, states) {
     return row;
   }));
 
+  renderTrackedTasks(a.kind === 'claude' ? a : null);
+
   // Cost is per session and shown on coordinators only (it already includes their subagents).
   const sc = a.kind === 'claude' && a.cost;
   const cs = state.cost || {};
@@ -1168,6 +1170,61 @@ function renderDetail(agents, lounge, states) {
     : mover.stopping ? t('AgentOffice.Actions.StopSent')
     : mover.pid ? t('AgentOffice.Actions.SessionPid', { name: mover.name, pid: mover.pid })
     : t('AgentOffice.Actions.PidUnknown');
+}
+
+// ---------- tasks that follow the selected session (GET /tasks/tracked, page token) ----------
+// Never in the snapshot: read when the selection or the task board's rev changes.
+const TASK_STATUS_KEY = { new: 'AgentOffice.Tasks.Status.New', assigned: 'AgentOffice.Tasks.Status.Assigned', running: 'AgentOffice.Tasks.Status.Running',
+  done: 'AgentOffice.Tasks.Status.Done', failed: 'AgentOffice.Tasks.Status.Failed' };
+let trackedTasks = null;   // { sig, tasks }
+let trackedLoading = '';
+function trackedCard() {
+  let card = $('d-tracked-card');
+  if (card) return card;
+  card = document.createElement('div');
+  card.className = 'card';
+  card.id = 'd-tracked-card';
+  card.hidden = true;
+  const head = document.createElement('div');
+  head.className = 'label';
+  head.dataset.i18n = 'AgentOffice.Detail.TrackedTasks'; // follows a language change like the static labels
+  head.textContent = t('AgentOffice.Detail.TrackedTasks');
+  const list = document.createElement('div');
+  list.id = 'd-tracked';
+  card.append(head, list);
+  $('d-wf-card').after(card);
+  return card;
+}
+
+function renderTrackedTasks(c) {
+  const card = trackedCard();
+  if (!c) { card.hidden = true; return; }
+  const sig = `${c.sessionKey}|${state.tasks ? state.tasks.rev : ''}`;
+  if ((!trackedTasks || trackedTasks.sig !== sig) && trackedLoading !== sig) {
+    trackedLoading = sig;
+    getJson(`/tasks/tracked?sessionKey=${encodeURIComponent(c.sessionKey)}`)
+      .then(r => { trackedTasks = { sig, tasks: Array.isArray(r.tasks) ? r.tasks : [] }; scheduleRender(); })
+      .catch(() => { trackedTasks = { sig, tasks: [] }; })
+      .finally(() => { if (trackedLoading === sig) trackedLoading = ''; });
+  }
+  const tasks = trackedTasks && trackedTasks.sig.startsWith(`${c.sessionKey}|`) ? trackedTasks.tasks : [];
+  card.hidden = !tasks.length;
+  const list = $('d-tracked');
+  const rowsSig = JSON.stringify(tasks);
+  if (list.dataset.sig === rowsSig) return;
+  list.dataset.sig = rowsSig;
+  list.replaceChildren(...tasks.map(x => {
+    const row = document.createElement('a');
+    row.className = 'row small';
+    row.href = `/tasks.html?id=${encodeURIComponent(x.id)}`;
+    const name = document.createElement('span');
+    name.textContent = `${x.tracked ? '🔗 ' : ''}${x.externalId ? `${x.externalId} · ` : ''}${x.title}`;
+    const st = document.createElement('span');
+    st.className = 'mono muted';
+    st.textContent = `${x.id} · ${TASK_STATUS_KEY[x.status] ? t(TASK_STATUS_KEY[x.status]) : x.status}`;
+    row.append(name, st);
+    return row;
+  }));
 }
 
 // Leave the select once a room is picked, so live updates (paused while it has focus) resume.
