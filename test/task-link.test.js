@@ -35,6 +35,7 @@ const ctx = {
   coordinators: () => [...agents.values()].filter(a => a.kind === 'claude'),
   broadcast() {},
   moveCoordinator: (c, room) => { calls.move.push([c.sessionKey, room]); },
+  roomName: key => require('../lib/appearance').roomName(key), // names of the default look
   renameSession: (key, name) => { calls.rename.push([key, name]); },
   openSession: async opts => { calls.open.push(opts); },
   allowedRoots: () => [TMP],
