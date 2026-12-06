@@ -38,6 +38,7 @@ Server đọc chính `public/locales/vi.js` (qua [`lib/labels.js`](../lib/labels
 | Dòng log (snapshot `log`, log chạy của công việc, log kết nối nguồn) | `text`, `key`, `args` |
 | Lỗi chi phí, hạn mức, nhãn hạn mức | `error`/`errorKey`/`errorArgs`, `warning`/`warningKey`/`warningArgs`, `label`/`labelKey`/`labelArgs` |
 | Lỗi API trả cho trang | `error`, `errorKey`, `errorArgs` |
+| Trang callback đăng nhập Google (`/oauth/gchat/callback`) | chữ tiếng Việt cố định của các khóa `AgentOffice.Sources.OAuth.*`; không chèn gì từ URL |
 
 `args` chỉ chứa nội dung người dùng hoặc giá trị kỹ thuật (tên phòng, số, tên tool, đường dẫn), không chứa token hay bí mật. Chưa có khóa: thông báo kiểm tra kết nối và lỗi nhập liệu của `lib/sources.js`, lỗi kiểm tra dữ liệu của `lib/tasks.js`; chúng vẫn hiện tiếng Việt.
 

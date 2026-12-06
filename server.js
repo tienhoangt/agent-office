@@ -2363,6 +2363,7 @@ const moduleLimits = new Map();
 const moduleGets = new Map();
 const moduleCtx = {
   DATA_DIR,
+  PORT, // the port actually served: the Google sign-in's loopback redirect URI is built from it
   agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
   upsertExternalSession, removeExternalSession,
   getLog: () => log,

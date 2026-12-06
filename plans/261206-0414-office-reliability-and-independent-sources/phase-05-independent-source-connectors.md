@@ -1,7 +1,7 @@
 ---
 phase: 5
 title: "Kết nối nguồn độc lập với skill"
-status: todo
+status: in-progress
 priority: P1
 effort: "2.5d"
 dependencies: []
@@ -104,3 +104,35 @@ Các phụ thuộc S1–S7 được liệt kê ở mục 4 của [báo cáo revi
 - **[Red Team]** Rủi ro: token lưu dạng rõ trong `%LOCALAPPDATA%`, được bảo vệ bằng ACL qua `icacls`. Theo mô hình máy một người dùng (plan.md), mức này đủ; DPAPI không làm trong plan này.
 - **[Red Team]** Rủi ro: chủ nhân không chuyển app Google sang "In production" thì Chat ngừng chạy sau 7 ngày. Lỗi `invalid_grant` hiện rõ trên trang kèm nút đăng nhập lại và trỏ tới tài liệu.
 - Rollback: các file của skill không bị sửa hay xóa, nên quay về bản cũ của `lib/sources.js` là chạy lại được ngay.
+
+## Kết quả khi làm (2026-12-06)
+
+Đã làm đủ 10 bước, gồm mọi mục **[Red Team]**. Còn lại chỉ các bước cần tài khoản thật (xem cuối mục).
+
+**Đã xây:**
+
+- `lib/connector-store.js`: kho `%LOCALAPPDATA%\claude-office\connectors.json` (máy khác: `~/.config/claude-office/`, `0700`/`0600`). Ghi atomic, một hàng đợi ghi duy nhất (đọc–sửa–ghi trọn trong một lượt). Sau mỗi lần ghi, `icacls /inheritance:r /grant:r <DOMAIN\user>:F` qua `execFile`, rồi đọc lại `icacls` và kiểm tra chỉ còn đúng một ACE của user; thất bại thì ghi log và trang hiện cảnh báo đỏ. File hỏng thì `configured:false`, file được giữ lại dạng `.corrupt-<ts>`. `resolve()` lấy biến môi trường khi đủ cả cặp, nếu không thì lấy kho (`from`: `env`/`office`/`imported`). `readSkill()` chỉ đọc file skill, bỏ qua `token_uri`/`auth_uri`, từ chối URL không phải https.
+- `lib/gchat-oauth.js`: URL consent và URL token cố định của Google; PKCE S256; `state` ngẫu nhiên sống 10 phút, gắn với verifier và client, bị xóa ngay lần đầu callback dùng tới; `redirect_uri` dựng theo `PORT` thật (server truyền `PORT` qua `moduleCtx`); scope `openid` + `chat.spaces.readonly` + `chat.messages.readonly` (đã xác nhận trên tài liệu Google: `findDirectMessage` nhận `chat.spaces.readonly`); `invalid_grant` ra lỗi `reauth`; trang callback là HTML cố định theo mã nội bộ, CSP `default-src 'none'`.
+- `lib/sources.js`: bảng `CONNECTORS = { jira, gitlab, gchat }` với `creds/test/fetch`; scheduler và action kiểm tra chỉ đi qua bảng này. Action mới `/sources/credentials` (https bắt buộc, đổi base URL không kèm token thì xóa token, ghi credential Google thì xóa cache access token, đổi client thì xóa refresh token), `/sources/import-skill`, `/sources/gchat-login`, `/sources/gchat-spaces`. `/sources/test` mở rộng: gọi endpoint nhẹ (`/rest/api/2/myself`, `/api/v4/user`, `spaces?pageSize=1`) rồi xem trước như cũ; base URL lạ chỉ dùng khi kèm token. Callback `GET /oauth/gchat/callback` đi qua `handleRaw` nên chịu cùng kiểm tra Host như mọi route. `invalid_grant` xóa refresh token và đặt `needsReauth`. Whitelist Chat là `channels.gchat.spaces` (chọn từ `spaces.list`), kèm `spaceLabels`; bỏ đọc `readable` và `inbox-state.json`. Cursor DM khóa theo e-mail được đọc rồi chuyển sang `spaces/…`. Nhập từ skill chép `processed` vào `state.seen.gchat`. Prompt không còn nhắc skill, thêm mô tả issue, mô tả MR, trạng thái và link pipeline, 10 tin gần nhất của luồng Chat (chỉ cho tin chưa giao, tối đa 10 luồng mỗi lần quét).
+- `public/sources.*`: form credential chỉ ghi (base URL + token dạng password; client ID/secret hoặc file client JSON), nút Xóa, "Đăng nhập Google"/"Đăng nhập lại Google", "Tải danh sách space", "Nhập từ skill" (có xác nhận), cảnh báo ACL. Chữ mới qua khóa `AgentOffice.Sources.*` trong cả ba file locale; các khóa cũ nhắc skill đã thay.
+- `server.js`: chỉ thêm `PORT` vào `moduleCtx`.
+- Tài liệu: `docs/sources-setup.md` (mới), README (biến môi trường, chỗ lưu credential), `docs/labels-i18n.md` (trang callback).
+
+**Test:** `test/connector-store.test.js` (21 test) và `test/gchat-oauth.test.js` (7 test, gồm một server thật trên cổng test) phủ đủ danh sách ở mục Verification. `OFFICE_TEST_PORT=4400 npm test`: 105/105 pass.
+
+**Kiểm chứng trên máy này** (server thử ở cổng 4400, `HOME`/`LOCALAPPDATA` tạm, không có `~/.claude/.jira|.gitlab|.gchat`): nhập credential qua API của trang; Jira tới `https://127.0.0.1:4401` báo "Không kết nối được (ECONNREFUSED)"; GitLab thật `https://gitlab.com` với token giả báo "Token bị từ chối (HTTP 401)"; `http://` bị từ chối; `icacls` của file kho chỉ còn `ARMPC\Hoang:(F)`, thư mục chỉ còn `ARMPC\Hoang:(OI)(CI)(F)`; log server không chứa token. Trang được dựng bằng Edge headless ở ba ngôn ngữ, không còn khóa thô, không hiện secret.
+
+**Quyết định:**
+
+- Callback OAuth đi qua `handleRaw` của module thay vì thêm nhánh riêng trong `route()`: vẫn sau kiểm tra Host, và `server.js` chỉ đổi một dòng (giảm xung đột với các phase khác sửa `server.js`).
+- Biến môi trường chỉ được dùng khi đủ cả cặp (không trộn token của env với URL của kho). Base URL từ env cũng phải https.
+- Owner của Google Chat lấy từ `sub` của `id_token` (scope `openid`), hoặc từ `owner_user_id` khi nhập từ skill.
+- Ngữ cảnh luồng Chat lấy lúc quét, chỉ cho tin chưa giao và tối đa 10 luồng mỗi lần quét, để không vượt hạn mức đọc (câu hỏi mở của plan).
+- Bước 10: không có file ghi nhớ nào chứa dòng "creds come from ~/.claude skill configs"; mô hình mới được ghi trong `docs/sources-setup.md` và README.
+
+**Còn lại trên máy thật / tài khoản thật:**
+
+- Jira: chưa có tài khoản ở đây; mới thử bằng fetch giả và URL không có server.
+- Google Chat/Workspace: chưa có tài khoản; luồng OAuth và quét chỉ thử bằng fetch giả. Cần: đăng nhập Google qua office, refresh sau 1 giờ, và sau ≥ 8 ngày (app ở "In production").
+- GitLab: máy này không có token thật; mới thử 401 với gitlab.com thật.
+- Bấm "Nhập từ skill" trên máy có skill, đổi tên tạm `~/.claude/.jira` để chắc office không đọc nữa, và xác nhận không có task Chat nào bị tạo lại.
