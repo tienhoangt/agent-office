@@ -1,7 +1,7 @@
 ---
 phase: 8
 title: "Setup lần đầu: wizard, lệnh doctor và hướng dẫn cho agent"
-status: todo
+status: in-progress
 priority: P1
 effort: "4d"
 dependencies: [1]
@@ -238,3 +238,35 @@ Kiểm tra trên máy thật:
 - **[Red Team]** Rủi ro: tiến trình lạ chiếm cổng và giả làm office. Doctor dùng challenge HMAC với hook token, nên không báo `pass` cho kẻ giả. Hook vẫn gửi tới bất kỳ ai giữ cổng 4317 (hành vi sẵn có của `send-event.cjs`); doctor là nơi phát hiện.
 - Rủi ro: autostart sinh tiến trình trùng. **[Red Team]** Server tự thoát khi không mở được cổng (handler do phase này thêm), và ghi log vào `data/logs/`.
 - Rollback chung: `uninstall-hooks`, `autostart off`, xóa `data/office-config.json`. Server quay về đọc biến môi trường và mặc định cũ.
+
+## Kết quả khi làm (2026-12-06)
+
+Đã làm đủ phạm vi phase, cộng hai yêu cầu bổ sung của chủ nhân trong ngày: tab **Thiết lập** trên thanh điều hướng (wizard nằm trong trang này), và bỏ nút chọn ngôn ngữ nhỏ trên thanh trên cùng.
+
+**Đã xây:**
+
+- `lib/hook-manifest.js`: thêm `hookCommand()` (node tuyệt đối trong ngoặc kép, từ chối ký tự shell) và `isOfficeHookCommand()` (khớp đúng lệnh hoặc bản ghi `data/installed-hooks.json`). Không đổi danh sách sự kiện.
+- `lib/setup.js`: `doctor()` (14 mục, schemaVersion 1), `settingsLayers()`, `planHookInstall()`/`applyHookInstall()`/`uninstallHooks()` ở mức entry, sao lưu 5 bản + `office-bak-original`, so hash trước rename, thử lại `EPERM`/`EBUSY`, `readConfig()`/`writeConfig()`, autostart (Scheduled Task `ClaudeOffice-<hash>`), `serverStart/Stop/Status`, `nextStep()` có bộ đếm chống lặp.
+- `lib/setup-routes.js` (module server): action và GET của trang, `GET /setup/whoami`, `GET /setup/probe`, `POST /setup/approval/consume` (ký bằng hook token), mã duyệt một lần, chuyển hướng lần đầu, `data/server.pid`.
+- `server.js` (thay đổi nhỏ): config `data/office-config.json` đọc lại khi file đổi (env > config > mặc định cũ) cho roots, múi giờ, `claudeExe`, `ccusageCli`; bắt `OfficeSetupProbe` trước `handleEvent`; action module nhận thêm `req`; `settings.html` vào `TOKEN_PAGES`. Handler `server.on('error')` đã có sẵn từ plan độ tin cậy nên chỉ dùng lại. `lib/tasks.js` đọc múi giờ qua `ctx.timezone`.
+- `scripts/setup.cjs` (CLI, mã thoát 0/1/2/3), `scripts/start-hidden.vbs`, script `setup`/`doctor` trong `package.json`.
+- `public/settings.html|js|css`: wizard 7 bước, Ngôn ngữ (tên đầy đủ), Thông báo (dùng chung khóa `office.notify` với bản đồ), thẻ Giao diện trỏ `appearance.html`. Tab "Thiết lập" ở cả ba trang cũ. Banner "Chưa setup xong" trên bản đồ (chỉ đọc kết quả doctor đã có trong RAM).
+- Tài liệu: `docs/agent-setup.md` (nơi duy nhất có ranh giới cho agent), `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` (file trỏ), README (tiếng Anh), `docs/hooks-setup.md`, `docs/labels-i18n.md`.
+- Test: `test/setup.test.js` (34 test); `test/i18n.test.js` quét thêm `settings.js`. `npm test`: 141/141 đạt.
+
+**Quyết định:**
+
+- Wizard nằm trong `settings.html` (mục "Setup lần đầu"), không có `setup.html` riêng; `GET /` lần đầu chuyển tới `/settings.html#setup`.
+- `GET /setup/doctor?cached=1` trả kết quả gần nhất trong RAM kèm tuổi, không giới hạn 30 s (để banner còn ý nghĩa); chỉ "Kiểm tra lại" hoặc CLI mới chạy thật. Wizard tự chạy doctor một lần khi mở mà chưa có kết quả.
+- Đã xác minh trên Claude Code 2.1.337: hook chạy qua Git Bash (`/usr/bin/bash`), nên roundtrip dùng Git Bash; `System32\bash.exe` (WSL) không bao giờ được dùng.
+- Managed settings: đọc cả `C:\Program Files\ClaudeCode\` và `C:\ProgramData\ClaudeCode\`. Hook do plugin đăng ký: không quét (chưa thấy plugin nào dùng hook office).
+- Mã duyệt gắn với `planHash` = hash của file đích, nên cùng một mã dùng được cho cài hoặc gỡ trên đúng trạng thái file đó. Mã do server cấp chỉ cho file settings mặc định; `--settings-file` là đường test.
+- Mục `claude` chỉ có `claude.cmd` là `warn` (office vẫn chạy được qua gói npm), không chặn `ok`.
+- `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` viết tiếng Anh như README gốc.
+
+**Đã kiểm trên máy này:** `server start` qua VBS (log ở `data/logs/`, PID do server ghi), `server stop` xác minh rồi dừng, không còn tiến trình sót; `claude -p --settings <tạm>` thật gửi đủ sự kiện tới instance 4440; doctor `ok: true` với `hook-roundtrip` đúng instance; trang Thiết lập hiển thị qua Chrome headless; agy trả lời đúng file `docs/agent-setup.md` từ file trỏ (không dùng tool).
+
+**Còn lại trên máy thật:**
+
+- `autostart on` thật, đăng xuất/đăng nhập (cả khi dùng pin), rồi `server stop` và `autostart off`. Chưa xác minh `Register-ScheduledTask` ONLOGON không cần admin: lệnh đăng ký task thử bị chặn trong phiên làm việc này, chỉ chạy được dry-run và `autostart status`.
+- Kiểm tra bằng agent theo kịch bản (Claude Code mặc định đạt `done` sau khi cấp mã; Claude Code chế độ tự động dừng ở mã 3; agy đạt cùng kết quả; Codex khi có máy).

@@ -20,7 +20,8 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
   - An agy session you open in its own terminal shows up too, read-only.
 - **Task board** (`/tasks.html`): give tasks to agents and follow their status.
 - **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab.
-- **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen with the button in the top bar. See [docs/labels-i18n.md](docs/labels-i18n.md).
+- **Settings** (`/settings.html`): the first-run setup wizard, the label language, browser notifications, and a link to the appearance page.
+- **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen in the Language section of Settings (or with `?lang=en`). See [docs/labels-i18n.md](docs/labels-i18n.md).
 
 | Task board | Sources |
 |---|---|
@@ -45,41 +46,49 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 ```
 git clone https://github.com/tienhoangt/agent-office.git
 cd agent-office
-npm start
+npm run -s setup -- server start
 ```
 
-On first start the server creates its tokens in `~/.claude/` (`.office-hook-token`, `.office-page-token`) and serves the office at `http://127.0.0.1:4317`.
+On first start the server creates its tokens in `~/.claude/` (`.office-hook-token`, `.office-page-token`) and serves the office at `http://127.0.0.1:4317`. Then pick one of three ways; they share the same checks and installer (`lib/setup.js`):
 
-Then install the Claude Code hooks. This prints a `"hooks"` block to merge into `~/.claude/settings.json`:
+1. **Wizard:** open `http://127.0.0.1:4317`. The first visit goes to **Settings**, whose setup section walks through seven steps: check, hooks, folders, time zone, sources, autostart, final check. Every step can be skipped.
+2. **Terminal:** `npm run -s doctor` shows what is missing, `npm run -s setup -- next` says what to do next, and `npm run -s setup -- install-hooks --dry-run` shows the hook change before anything is written.
+3. **Ask your coding agent** (Claude Code, Codex, agy, Gemini CLI…) to "set up the office following the repo's instructions". It reads [AGENTS.md](AGENTS.md) and [docs/agent-setup.md](docs/agent-setup.md), runs the commands, and stops for you where a person is needed.
 
-```
-node lib/hook-manifest.js
-```
-
-Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). The hook and the server must be the same version: **restart the server after every update of the repo.**
+Writing the Claude Code hooks needs your approval: on the Settings page, or with a one-time code from it that you hand to the agent. The installer backs up `settings.json` first (the very first backup is kept forever as `settings.json.office-bak-original`), touches only the office's own hook entries, and `npm run -s setup -- uninstall-hooks` removes them again. Hooks work in Claude Code sessions opened after the install. Hook details and upgrades: [docs/hooks-setup.md](docs/hooks-setup.md). The hook and the server must be the same version: **restart the server after every update of the repo.**
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `npm start` | Run the server (port 4317, listens on 127.0.0.1 only) |
+| `npm start` | Run the server in this terminal (port 4317, listens on 127.0.0.1 only) |
+| `npm run -s doctor -- [--json]` | Check the setup (exit 1 when a required check fails) |
+| `npm run -s setup -- next [--json]` | The one next setup step (exit 3 when a person is needed) |
+| `npm run -s setup -- install-hooks` / `uninstall-hooks` | Add or remove the office hooks in Claude Code settings (plan first; `--yes` and an approval to write) |
+| `npm run -s setup -- server start\|stop\|status` | Run the server hidden in the background (logs in `data/logs/`), stop it only after checking it is this office |
+| `npm run -s setup -- autostart on\|off\|status` | Start the server when you sign in to Windows (optional) |
+| `npm run -s setup -- config set roots=… timezone=…` | Settings kept in `data/office-config.json` (also `claudeExe`, `ccusageCli`, terminal only) |
 | `npm test` | Run all tests (`node --test`). Server tests use port 4394, or `OFFICE_TEST_PORT` |
 | `npm run demo` | Send simulated events to see the map move (`npm run demo -- attention` plays the needs-you flags) |
-| `node lib/hook-manifest.js` | Print the hook configuration for Claude Code |
+| `node lib/hook-manifest.js` | Print the hook configuration for Claude Code (to merge by hand) |
 
 ## Environment variables
+
+An environment variable wins over `data/office-config.json`, which wins over the built-in default.
 
 | Variable | Meaning |
 |---|---|
 | `PORT` | Server port (default 4317) |
 | `CLAUDE_OFFICE_DATA_DIR` | Data folder (default `data/`) |
 | `CLAUDE_OFFICE_PROJECTS_DIR` | Claude Code transcript folder (default `~/.claude/projects`) |
-| `CLAUDE_OFFICE_ROOTS` | Folders sessions may run in, separated by `;` |
-| `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` |
+| `CLAUDE_OFFICE_ROOTS` | Folders sessions may run in, separated by `;` (or `roots` in the config) |
+| `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` (or `claudeExe` in the config, `claude.exe` only) |
+| `CCUSAGE_CLI` | The ccusage CLI file (or `ccusageCli` in the config) |
+| `CLAUDE_OFFICE_URL` | Where the hook sends events (default `http://127.0.0.1:4317/event`) |
 | `CLAUDE_OFFICE_INBOX=0` | Turn off the hook-delivered inbox |
 | `CLAUDE_OFFICE_SOCKET=0` | Turn off delivery through the session messaging channel |
 | `CLAUDE_OFFICE_AGY_HOME` | agy data folder; `off` turns agy watching off |
-| `CLAUDE_OFFICE_TZ` | Time zone for source polling schedules |
+| `CLAUDE_OFFICE_TZ` | Time zone for daily costs (or `timezone` in the config) and source polling schedules |
 | `CLAUDE_OFFICE_STALE_MS` | A Claude session with no known process id leaves after this much silence (default 30 min) |
 | `CLAUDE_OFFICE_LIVENESS_MS` | How often the `claude` processes are checked (default 5000 ms) |
 | `CLAUDE_OFFICE_ERROR_ATTENTION_MS` | How long a failed tool stays flagged when nothing else happens (default 2 min) |
@@ -92,9 +101,10 @@ server.js            HTTP server, agent state, SSE /events, page API
 hooks/send-event.cjs Claude Code hook (HMAC-signed, never sends its token)
 lib/                 Testable parts: transcript scanning, gemini/agy parser, agy watcher,
                      session inbox, hook signing, terminal launch, liveness, sources, tasks
-public/              Map, task board and sources pages; i18n.js and locales/
+public/              Map, task board, sources and settings pages; i18n.js and locales/
 test/                node:test tests (some run a real server on the test port)
-docs/                Hook setup and label localization
+scripts/setup.cjs    Setup CLI (doctor, next, hooks, config, autostart, server)
+docs/                Agent setup guide, hook setup and label localization
 plans/               Development plans and reports (written in Vietnamese)
 ```
 
@@ -102,7 +112,8 @@ plans/               Development plans and reports (written in Vietnamese)
 
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
-- `data/` holds tasks, source settings and watcher state for one machine and is not in git.
+- `data/` holds tasks, source settings and watcher state for one machine and is not in git. Setup adds `office-config.json`, `installed-hooks.json` (the hook commands the office wrote, so it never touches another tool's hooks), `setup-state.json`, `server.pid` and `logs/`.
+- Setup never prints a token or credential and never shows settings content other than the office's own hook entries. `/setup/whoami` and the doctor's hook round trip prove the server's identity with an HMAC over a fresh nonce, so a stranger holding the port cannot pass as the office.
 - The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own asset packs go in `data/assets/{characters,furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 packs and 20 MB in total. A character pack needs at least `idle`, `back`, `think` and `talk`.
 - The text of a Claude Code notification is not in the live snapshot; the page reads it with the page token. Browser notifications carry only the room, the session name and the kind of wait.
 - The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.

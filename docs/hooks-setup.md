@@ -6,7 +6,23 @@ Office biết Claude Code đang làm gì nhờ hook `hooks/send-event.cjs`, ch�
 
 Danh sách sự kiện và cờ `async` của từng sự kiện chỉ nằm ở một chỗ: [`lib/hook-manifest.js`](../lib/hook-manifest.js). Đừng chép lại danh sách vào tài liệu hay cấu hình tay. Lý do một số sự kiện chạy async được ghi ở đầu file đó.
 
-## Tạo khối cấu hình
+## Cài tự động
+
+Cách nên dùng: trang **Thiết lập** (`/settings.html`, bước "Hook") hoặc lệnh
+
+```
+npm run -s setup -- install-hooks --dry-run
+```
+
+Lệnh in các thay đổi trên `~/.claude/settings.json` (chỉ các entry của office) và `planHash`. Muốn ghi thì thêm `--yes --plan-hash <h> --approval <mã>`, với mã một lần lấy từ trang Thiết lập (trên terminal tương tác, CLI tự hỏi xác nhận). Trình cài:
+
+- đọc mọi lớp settings (user, `.claude/settings.json` và `.claude/settings.local.json` của repo này, của các thư mục gốc và thư mục con trực tiếp, managed settings), và không ghi khi hook office đã có ở lớp khác;
+- chỉ nhận một entry là của office khi lệnh **bằng đúng** `hookCommand()` của manifest, hoặc bằng một lệnh office đã cài trước đó (ghi ở `data/installed-hooks.json`); hook `send-event.cjs` của tool khác chỉ được báo, không bao giờ bị sửa hay gỡ;
+- sao lưu trước khi ghi (`settings.json.office-bak-<thời điểm>`, giữ 5 bản; bản đầu tiên giữ mãi là `settings.json.office-bak-original`), ghi qua file tạm, so hash ngay trước khi thay file, và dừng nếu file JSON hỏng.
+
+`npm run -s setup -- uninstall-hooks` gỡ đúng các entry đó. `npm run -s doctor` kiểm tra hook có đủ, đúng và thật sự tới được server (chạy chính lệnh đã đăng ký qua Git Bash, như Claude Code trên Windows). Hướng dẫn đầy đủ: [docs/agent-setup.md](agent-setup.md).
+
+## Tạo khối cấu hình bằng tay
 
 Chạy lệnh sau trong thư mục repo:
 
@@ -37,7 +53,7 @@ Trong cả hai trường hợp, office không nhận sự kiện nào cho tới 
 
 ## Chờ duyệt quyền, câu hỏi và thông báo
 
-`PermissionRequest` và `Notification` nằm trong danh sách hook, đăng ký `async`. Nếu settings của bạn được tạo trước khi có hai sự kiện này, hãy chạy lại `node lib/hook-manifest.js` và gộp thêm hai mục đó. Thiếu hai hook này thì office vẫn chạy như cũ, chỉ không có cờ "cần chú ý".
+`PermissionRequest` và `Notification` nằm trong danh sách hook, đăng ký `async`. Nếu settings của bạn được tạo trước khi có hai sự kiện này, hãy chạy `npm run -s setup -- install-hooks --dry-run` (trình cài thêm đúng hai mục đó), hoặc chạy lại `node lib/hook-manifest.js` và gộp tay. Thiếu hai hook này thì office vẫn chạy như cũ, chỉ không có cờ "cần chú ý".
 
 - Office **chỉ quan sát**: hook không bao giờ trả allow/deny. Hook async nên hộp duyệt quyền không phải chờ office, và Claude Code bỏ qua output của nó.
 - `PermissionRequest` bật cờ "Chờ duyệt" ngay lúc Claude hỏi quyền, gắn cho subagent nếu payload có `agent_id`. Cờ tắt khi có sự kiện kế tiếp của cùng agent: `PostToolUse`/`PostToolUseFailure`, `PreToolUse` của lần gọi tool khác, `Stop`, `UserPromptSubmit`, `SubagentStop` hoặc `SessionEnd`. `PreToolUse` của chính lần gọi đó chạy trước `PermissionRequest`, nên không tắt cờ. Claude Code không có sự kiện "đã duyệt", nên sau 10 giây trang đổi nhãn thành "Đã duyệt?".
