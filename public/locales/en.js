@@ -328,6 +328,8 @@ window.OFFICE_LOCALES.en = {
   'AgentOffice.Error.RenameSaveFailed': 'Could not save the session name',
   'AgentOffice.Error.BadDir': 'Invalid folder',
   'AgentOffice.Error.DirMissing': 'Folder does not exist',
+  'AgentOffice.Error.NoTerminal': 'No terminal found to open. Fix: set the TERMINAL or CLAUDE_OFFICE_TERMINAL environment variable (a terminal name, or a JSON argv template with "{cmd}"), then restart AgentOffice',
+  'AgentOffice.Error.BadTerminal': 'CLAUDE_OFFICE_TERMINAL is invalid: use a terminal name, or a JSON argv template with exactly one "{cmd}" element',
   'AgentOffice.Error.BadPrompt': 'Invalid prompt',
   'AgentOffice.Error.PidUnknown': 'This session\'s PID is not known yet',
   'AgentOffice.Error.KillInProgress': 'Already closing this session, wait a moment',

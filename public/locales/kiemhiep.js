@@ -328,6 +328,8 @@ window.OFFICE_LOCALES.kiemhiep = {
   'AgentOffice.Error.RenameSaveFailed': 'Không khắc được pháp danh',
   'AgentOffice.Error.BadDir': 'Sơn môn không hợp lệ',
   'AgentOffice.Error.DirMissing': 'Sơn môn không tồn tại',
+  'AgentOffice.Error.NoTerminal': 'Không tìm thấy cửa ải (terminal) nào để mở. Cách hóa giải: đặt biến môi trường TERMINAL hoặc CLAUDE_OFFICE_TERMINAL (tên terminal, hoặc mẫu argv JSON có "{cmd}"), rồi khởi động lại AgentOffice',
+  'AgentOffice.Error.BadTerminal': 'CLAUDE_OFFICE_TERMINAL sai tâm pháp: cần tên terminal, hoặc mẫu argv JSON có đúng một phần tử "{cmd}"',
   'AgentOffice.Error.BadPrompt': 'Mật lệnh không hợp lệ',
   'AgentOffice.Error.PidUnknown': 'Chưa rõ PID của phiên này',
   'AgentOffice.Error.KillInProgress': 'Đang phế võ công phiên này, đợi chút',
