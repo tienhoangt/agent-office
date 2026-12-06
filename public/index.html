@@ -150,6 +150,7 @@
               <div class="d-name">
                 <span id="d-name"></span>
                 <button class="mini-btn" id="rename-btn" type="button" title="Đổi tên session" aria-label="Đổi tên session" data-i18n-title="AgentOffice.Detail.Rename" data-i18n-aria-label="AgentOffice.Detail.Rename">✎</button>
+                <button class="mini-btn" id="char-btn" type="button" title="Đổi nhân vật" aria-label="Đổi nhân vật" data-i18n-title="AgentOffice.Appearance.Change" data-i18n-aria-label="AgentOffice.Appearance.Change">🎭</button>
                 <span class="model" id="d-model"></span>
               </div>
               <div class="d-meta"><span class="state-chip" id="d-state"></span><span class="muted" id="d-room"></span></div>
@@ -277,6 +278,23 @@
         <button class="btn primary" id="new-submit" value="ok" data-i18n="AgentOffice.NewSession.Open">Mở</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="char-dialog" aria-labelledby="char-title">
+    <div class="chat-head">
+      <div class="chat-head-text">
+        <h3 id="char-title" data-i18n="AgentOffice.Appearance.Change">Đổi nhân vật</h3>
+        <p class="mono" id="char-who"></p>
+      </div>
+      <button class="icon-btn" id="char-close" type="button" aria-label="Đóng" data-i18n-aria-label="AgentOffice.Appearance.Close">✕</button>
+    </div>
+    <div class="char-body">
+      <div class="char-scopes" id="char-scopes" role="radiogroup" aria-label="Phạm vi áp dụng" data-i18n-aria-label="AgentOffice.Appearance.ScopeLabel"></div>
+      <div class="char-grid" id="char-grid" role="list"></div>
+      <div class="char-foot">
+        <span class="muted small" id="char-note"></span>
+        <button class="btn" id="char-clear" type="button" data-i18n="AgentOffice.Appearance.Clear">Bỏ gán</button>
+      </div>
+    </div>
   </dialog>
   <dialog id="chat-dialog" aria-labelledby="chat-title">
     <div class="chat-head">
