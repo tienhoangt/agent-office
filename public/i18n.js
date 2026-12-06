@@ -64,13 +64,10 @@ function actionKey(tool) {
 // Short label of a tool call; a tool with no resource entry shows its own name.
 const actionLabel = tool => t(actionKey(tool), null, /^mcp__/i.test(tool) ? t('AgentOffice.Agent.Action.Mcp') : tool);
 
-// <select data-lang-picker>: lists the loaded resource files; picking one reloads the page in it.
+// <select data-lang-picker> (the Language section of the settings page): lists the loaded resource
+// files by their full names; picking one reloads the page in it.
 document.addEventListener('DOMContentLoaded', () => {
   if (!i18nApplied) applyI18n();
-  const names = L => (window.OFFICE_LOCALES[L] || {});
-  for (const el of document.querySelectorAll('[data-lang-short]')) {
-    el.textContent = names(i18nLang)['AgentOffice.Language.Short'] || i18nLang.toUpperCase();
-  }
   for (const sel of document.querySelectorAll('select[data-lang-picker]')) {
     sel.replaceChildren(...Object.keys(window.OFFICE_LOCALES).map(code => {
       const opt = new Option(window.OFFICE_LOCALES[code]['AgentOffice.Language.Name'] || code, code);

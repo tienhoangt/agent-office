@@ -71,6 +71,25 @@ const { sessionsToRemove } = require('./lib/session-liveness');
 const { sessionKey, parseSessionKey, isSessionKey } = require('./lib/session-key');
 const { createHistory, loadOfficeState, createStateSaver } = require('./lib/history');
 const SERVER_STARTED_AT = Date.now();
+// Setup (lib/setup.js): data/office-config.json, read again whenever the file changes (the CLI writes
+// it directly). Precedence everywhere: environment variable > config > the old default.
+const setup = require('./lib/setup');
+const setupRoutes = require('./lib/setup-routes');
+const INSTANCE_ID = crypto.randomBytes(16).toString('hex'); // whoami: which server answers on the port
+let officeConfigCache = { mtimeMs: -1, config: {} };
+function officeConfig() {
+  let mtimeMs = 0;
+  try { mtimeMs = fs.statSync(path.join(DATA_DIR, 'office-config.json')).mtimeMs; } catch { /* no config */ }
+  if (mtimeMs !== officeConfigCache.mtimeMs) {
+    officeConfigCache = { mtimeMs, config: setup.readConfig(DATA_DIR) };
+    configChanged();
+  }
+  return officeConfigCache.config;
+}
+// A config change applies at once: roots and the ccusage warning are worked out again.
+function configChanged() {
+  try { rootsCache.at = 0; costs.warning = null; } catch { /* called before those exist: nothing cached yet */ }
+}
 const transcripts = new Map(); // file -> info (see newInfo in lib/transcript-scan.js)
 const SCAN_BUDGET_BYTES = 4 * 1024 * 1024;     // all transcripts together, per tick
 const SCAN_TAIL_BYTES = 8 * 1024 * 1024;       // a large main transcript is first read from here
@@ -1253,23 +1272,15 @@ async function trackClaudePid(claude, headers) {
   else setTimeout(() => { claude.pidLookup = false; }, 60000).unref(); // retry later
 }
 
-// Folders a new session may start in: every repo under D:\Project\git (except the old "hrm"
-// folder) and D:\Brainstorm. CLAUDE_OFFICE_ROOTS (";"-separated) replaces the defaults.
-// Cached: the snapshot (sent on every event) includes the list.
+// Folders a new session may start in: CLAUDE_OFFICE_ROOTS (";"-separated), else the roots of
+// data/office-config.json, else every repo under D:\Project\git (except the old "hrm" folder) and
+// D:\Brainstorm (lib/setup.js effectiveRoots). Cached: the snapshot (sent on every event) includes the list.
 const ROOTS_CACHE_MS = 30000;
 let rootsCache = { at: 0, roots: [] };
 function allowedRoots() {
+  const config = officeConfig(); // a changed config resets the cache
   if (now() - rootsCache.at < ROOTS_CACHE_MS) return rootsCache.roots.slice();
-  let roots = [];
-  if (process.env.CLAUDE_OFFICE_ROOTS) roots = process.env.CLAUDE_OFFICE_ROOTS.split(';').filter(Boolean);
-  else {
-    try {
-      for (const d of fs.readdirSync('D:\\Project\\git', { withFileTypes: true })) {
-        if (d.isDirectory() && !d.name.startsWith('.') && d.name.toLowerCase() !== 'hrm') roots.push(path.join('D:\\Project\\git', d.name));
-      }
-    } catch { /* folder missing */ }
-    if (fs.existsSync('D:\\Brainstorm')) roots.push('D:\\Brainstorm');
-  }
+  const roots = setup.effectiveRoots(process.env, config);
   rootsCache = { at: now(), roots };
   return roots.slice();
 }
@@ -1309,7 +1320,7 @@ function claudeProgram() {
     });
   }
   return claudeLaunch.resolveClaude({
-    override: process.env.CLAUDE_OFFICE_CLAUDE_EXE || '', homedir: os.homedir(), pathEnv: process.env.PATH || '',
+    override: process.env.CLAUDE_OFFICE_CLAUDE_EXE || officeConfig().claudeExe || '', homedir: os.homedir(), pathEnv: process.env.PATH || '',
     nodeExe: process.execPath,
   });
 }
@@ -1416,7 +1427,7 @@ setInterval(() => {
 // background every few minutes and only while someone watches. Session cost includes subagents.
 const { execFile } = require('child_process');
 const COST_REFRESH_MS = 5 * 60000;
-const COST_TIMEZONE = OFFICE_TZ;
+const costTimezone = () => process.env.CLAUDE_OFFICE_TZ || officeConfig().timezone || 'Asia/Bangkok';
 const BLOCK_REFRESH_MS = 60000;
 const costs = { sessions: new Map(), today: null, updatedAt: null, attemptAt: null, running: false, error: null,
   block: null, blockAt: null, blockRunning: false, warning: null };
@@ -1428,12 +1439,14 @@ const inBackground = (what, promise) => promise.catch(e => console.error(`${what
 // when it is new enough (fast), else npx ccusage@latest (correct, over a minute per run).
 // daily and blocks are not affected, so they always use the global install when there is one.
 const MIN_CCUSAGE = [20, 1, 0];
-const GLOBAL_CCUSAGE = process.env.CCUSAGE_CLI
+// An explicit CLI (CCUSAGE_CLI, else ccusageCli of the config) is used whatever its version.
+const explicitCcusage = () => process.env.CCUSAGE_CLI || officeConfig().ccusageCli || '';
+const globalCcusage = () => explicitCcusage()
   || path.join(process.env.APPDATA || '', 'npm', 'node_modules', 'ccusage', 'src', 'cli.js');
 
 function globalCcusageVersion() {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(GLOBAL_CCUSAGE), '..', 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(globalCcusage()), '..', 'package.json'), 'utf8'));
     return String(pkg.version).split('.').map(Number);
   } catch { return null; }
 }
@@ -1445,9 +1458,9 @@ function globalIsNewEnough(v) {
 
 function ccusageCommand(args, needsLatest) {
   const v = globalCcusageVersion();
-  if (process.env.CCUSAGE_CLI || (v && (!needsLatest || globalIsNewEnough(v)))) {
+  if (explicitCcusage() || (v && (!needsLatest || globalIsNewEnough(v)))) {
     if (needsLatest) costs.warning = null; // updated since the warning was raised
-    return [process.execPath, [GLOBAL_CCUSAGE, ...args], {}];
+    return [process.execPath, [globalCcusage(), ...args], {}];
   }
   if (!costs.warning) {
     costs.warning = v
@@ -1459,7 +1472,7 @@ function ccusageCommand(args, needsLatest) {
 }
 
 function runCcusage(args, needsLatest = false) {
-  const [cmd, argv, opts] = ccusageCommand([...args, '--json', '--offline', '-z', COST_TIMEZONE], needsLatest);
+  const [cmd, argv, opts] = ccusageCommand([...args, '--json', '--offline', '-z', costTimezone()], needsLatest);
   return new Promise((resolve, reject) => {
     execFile(cmd, argv, { ...opts, timeout: 300000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       if (err) return reject(err);
@@ -1468,7 +1481,7 @@ function runCcusage(args, needsLatest = false) {
   });
 }
 
-const dateStamp = d => new Intl.DateTimeFormat('en-CA', { timeZone: COST_TIMEZONE }).format(d).replace(/-/g, '');
+const dateStamp = d => new Intl.DateTimeFormat('en-CA', { timeZone: costTimezone() }).format(d).replace(/-/g, '');
 
 async function refreshCosts() {
   if (costs.running) return;
@@ -1823,7 +1836,7 @@ function sendJson(res, code, obj) {
 }
 
 // Pages that get the page token, compared on the resolved, lower-cased path.
-const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html']);
+const TOKEN_PAGES = new Set(['index.html', 'tasks.html', 'sources.html', 'appearance.html', 'settings.html']);
 
 function serveStatic(res, pathname) {
   let urlPath;
@@ -1997,6 +2010,8 @@ function sendSigned(res, nonce, obj) {
 function handleHookPost(req, res) {
   const t0 = hookStartTime(req.headers['x-office-hook-t0']);
   handleHookRequest(req, res, (body, nonce) => {
+    // The doctor's hook round trip: noted by probe id (lib/setup-routes.js), never an agent.
+    if (body.hook_event_name === 'OfficeSetupProbe') return setupRoutes.recordProbe(body);
     const started = performance.now();
     const event = sanitizeEvent(body);
     const { claude, hookOutput, inboxIds } = handleEvent(event, t0, nonce);
@@ -2338,7 +2353,7 @@ function route(req, res) {
       return sendJson(res, 415, { error: 'json only' });
     }
     readJson(req, res, moduleLimits.get(pathname) ?? PAGE_BODY_MAX, async body => {
-      const out = (moduleAction ? await moduleAction(body) : await pageAction(pathname, body)) || {};
+      const out = (moduleAction ? await moduleAction(body, req) : await pageAction(pathname, body)) || {};
       broadcast();
       sendJson(res, out.status || 200, { ok: true, ...out.body });
     });
@@ -2565,13 +2580,13 @@ if (history.enabled) {
 
 // ---------- feature modules ----------
 // Each module in lib/ exports init(ctx) and optionally:
-//   actions: { '/path': async body => ({ status?, body? }) }  POST, page token + origin + JSON checked here
+//   actions: { '/path': async (body, req) => ({ status?, body? }) }  POST, page token + origin + JSON checked here
 //   actionLimits: { '/path': bytes }                          body limit of an action (default 64 KB, at most 32 MB)
 //   gets:    { '/path': async searchParams => json }         GET, read-only, page token checked here
 //   handleRaw(req, res, pathname) -> true if it answered     (e.g. incoming webhooks)
 //   snapshot() -> fields merged into the live snapshot
 //   onSessionStart(coordinator)                               a new Claude session appeared
-const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance')];
+const modules = [require('./lib/tasks'), require('./lib/sources'), require('./lib/agy-watch'), require('./lib/appearance'), setupRoutes];
 const moduleActions = new Map();
 const moduleLimits = new Map();
 const moduleGets = new Map();
@@ -2581,6 +2596,9 @@ const moduleCtx = {
   agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
   upsertExternalSession, removeExternalSession,
   getLog: () => log,
+  // setup (lib/setup-routes.js)
+  timezone: costTimezone,
+  repoDir: __dirname, PORT, LOCAL_ORIGINS, hookToken: HOOK_TOKEN, instanceId: INSTANCE_ID, handleHookRequest, configChanged,
   modules: {}, // filled below: moduleCtx.modules.tasks, moduleCtx.modules.sources
 };
 fs.mkdirSync(moduleCtx.DATA_DIR, { recursive: true });
@@ -2618,5 +2636,6 @@ server.on('error', e => {
 
 server.listen(PORT, HOST, () => {
   listening = true;
+  setupRoutes.onListening(); // data/server.pid
   console.log(`Claude Office running at http://${HOST}:${PORT}`);
 });

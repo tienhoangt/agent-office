@@ -532,8 +532,6 @@ a.view:hover { color: var(--text); background: var(--high); }
 .pill span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 /* Label language picker in the top bar: an icon button showing the short code; the native
    select lies invisible on top of it, so a click opens the normal dropdown. */
-.lang-pick { position: relative; display: inline-flex; align-items: center; justify-content: center; font: 600 12px/1 var(--mono); }
-.lang-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0; }
 
 /* ---------- attention flags (waiting for approval, a question, idle, quota, error) ---------- */
 .attn-tools { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
@@ -596,3 +594,10 @@ a.view:hover { color: var(--text); background: var(--high); }
 .char-opt.current { border-color: var(--primary); }
 .char-opt.picked { background: color-mix(in srgb, var(--primary-box) 35%, var(--low)); }
 .char-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* "Setup not finished" banner, links to the settings page */
+.setup-banner {
+  flex: none; padding: 6px 16px; font-size: 12px; background: rgba(245, 158, 11, .12); color: var(--t-orange);
+  border-bottom: 1px solid var(--line);
+}
+.setup-banner a { color: var(--text); font-weight: 600; }

@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "demo": "node scripts/simulate-events.cjs",
-    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
+    "setup": "node scripts/setup.cjs",
+    "doctor": "node scripts/setup.cjs doctor"
   },
   "engines": { "node": ">=22" }
 }

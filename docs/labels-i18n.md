@@ -1,10 +1,10 @@
 # Nhãn hiển thị và file resource
 
-Mọi chữ người dùng thấy trên các trang (`index.html`, `tasks.html`, `sources.html`, `appearance.html`) đi qua khóa resource dạng `AgentOffice.<Vùng>.<Tên>`. Trang tra khóa rồi hiện chữ của ngôn ngữ đang chọn. Nội dung của người dùng (prompt, tên phiên, tên công việc, đường dẫn, mô tả subagent) không bao giờ bị dịch.
+Mọi chữ người dùng thấy trên các trang (`index.html`, `tasks.html`, `sources.html`, `appearance.html`, `settings.html`) đi qua khóa resource dạng `AgentOffice.<Vùng>.<Tên>`. Trang tra khóa rồi hiện chữ của ngôn ngữ đang chọn. Nội dung của người dùng (prompt, tên phiên, tên công việc, đường dẫn, mô tả subagent) không bao giờ bị dịch.
 
 - Bộ tra khóa: [`public/i18n.js`](../public/i18n.js).
 - File resource: [`public/locales/`](../public/locales/): `vi.js` (mặc định), `en.js` và `kiemhiep.js` (giọng kiếm hiệp cho vui). Ba file có đúng cùng một bộ khóa.
-- Chọn ngôn ngữ: ô chọn trên thanh trên cùng của cả ba trang, hoặc thêm `?lang=en` vào URL. Trình duyệt nhớ lựa chọn này.
+- Chọn ngôn ngữ: mục **Ngôn ngữ** của trang Thiết lập (`/settings.html`, ô `<select data-lang-picker>` liệt kê tên đầy đủ của từng file resource), hoặc thêm `?lang=en` vào URL. Trình duyệt nhớ lựa chọn này (`localStorage`). Thanh trên cùng không còn nút chọn ngôn ngữ.
 - Khóa thiếu ở một ngôn ngữ thì lấy chữ tiếng Việt; tool chưa có khóa thì hiện đúng tên tool.
 
 ## Chữ tĩnh trong HTML
@@ -39,6 +39,7 @@ Server đọc chính `public/locales/vi.js` (qua [`lib/labels.js`](../lib/labels
 | Lỗi chi phí, hạn mức, nhãn hạn mức | `error`/`errorKey`/`errorArgs`, `warning`/`warningKey`/`warningArgs`, `label`/`labelKey`/`labelArgs` |
 | Lỗi API trả cho trang | `error`, `errorKey`, `errorArgs` |
 | Trang callback đăng nhập Google (`/oauth/gchat/callback`) | chữ tiếng Việt cố định của các khóa `AgentOffice.Sources.OAuth.*`; không chèn gì từ URL |
+| Mục kiểm tra của doctor (`/setup/doctor`, `npm run doctor -- --json`) | `message`/`messageKey`/`messageArgs`, `fix`/`fixKey`/`fixArgs` |
 
 `args` chỉ chứa nội dung người dùng hoặc giá trị kỹ thuật (tên phòng, số, tên tool, đường dẫn), không chứa token hay bí mật. Chưa có khóa: thông báo kiểm tra kết nối và lỗi nhập liệu của `lib/sources.js`, lỗi kiểm tra dữ liệu của `lib/tasks.js`; chúng vẫn hiện tiếng Việt.
 
@@ -52,5 +53,5 @@ Server đọc chính `public/locales/vi.js` (qua [`lib/labels.js`](../lib/labels
 
 1. Chép `public/locales/vi.js` thành `public/locales/<mã>.js` và đổi `window.OFFICE_LOCALES.vi` thành `window.OFFICE_LOCALES['<mã>']`.
 2. Dịch các giá trị, giữ nguyên khóa và chỗ giữ chỗ `{...}`. Nhãn nên ngắn như bản tiếng Việt (nút, chip, bong bóng có chỗ hẹp).
-3. Thêm `<script src="/locales/<mã>.js"></script>` vào `public/index.html`, `public/tasks.html`, `public/sources.html` và `public/appearance.html`, sau `i18n.js`.
+3. Thêm `<script src="/locales/<mã>.js"></script>` vào `public/index.html`, `public/tasks.html`, `public/sources.html` `public/appearance.html` và `public/settings.html`, sau `i18n.js`.
 4. Chạy `node --test test/i18n.test.js`.
