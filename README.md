@@ -35,6 +35,10 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 |---|---|
 | ![Task board with tasks waiting for a room, their priority and status](docs/images/task-board.png) | ![Sources page for Jira, Google Chat, GitLab and webhooks](docs/images/sources.png) |
 
+| Wuxia theme ("Kiếm hiệp" bundle) | Theme bundle switch |
+|---|---|
+| ![Office map in the wuxia theme: parchment colours, stone floor, sect-named rooms and hand-drawn wuxia furniture](docs/images/theme-kiemhiep.png) | ![Top of the "Văn phòng" tab: the "Mặc định / Kiếm hiệp" switch and the colour preset settings](docs/images/theme-switch.png) |
+
 <details>
 <summary>The same office in the "Kiếm hiệp" label language</summary>
 
