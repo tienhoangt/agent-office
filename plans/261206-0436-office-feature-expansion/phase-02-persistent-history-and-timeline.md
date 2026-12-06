@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Giữ lịch sử qua khởi động lại và dòng thời gian phiên"
-status: todo
+status: done
 priority: P1
 effort: "1.5d"
 dependencies: [1]
@@ -96,3 +96,58 @@ Quyết định của chủ nhân: **giữ 30 ngày**.
 - Rủi ro: dung lượng đĩa. Ước lượng khoảng 2–5 MB mỗi ngày với nhiều phiên; 30 ngày là dưới 150 MB. `/debug/perf` hiển thị thêm dung lượng của `data/history`.
 - Rủi ro: khôi phục một phiên đã thực sự đóng. Housekeeping vẫn xóa phiên này sau `STALE_SESSION_MS`. Nếu biết PID thì kiểm tra một lần bằng `process.kill(pid, 0)`.
 - Rollback: đặt `CLAUDE_OFFICE_HISTORY_DAYS=0` để tắt ghi và khôi phục; office quay về chế độ chỉ dùng RAM.
+
+## Kết quả khi làm (2026-12-06)
+
+Đã làm đủ phạm vi, gồm mọi mục **[Red Team]**. Mọi bước kiểm chứng đã chạy trên máy này; không còn việc chờ máy thật.
+
+**Đã làm**
+
+- **Định danh phiên** (`lib/session-key.js` đã có từ plan giao diện, dùng lại, không tạo bản thứ hai):
+  - id của điều phối chính là `sessionKey` (`claude:<id>` cho Claude cục bộ, `<provider>@<machine>:<id>` cho phiên khác). Mọi agent có thêm `provider`, `machine`, `sessionKey`;
+  - subagent có id `sub:<sessionKey>:<agent_id|tool_use_id>`, lần gọi gemini/agy là `sub:<sessionKey>:ext:<id>`. Tìm subagent theo `agent_id` chỉ trong cùng `sessionKey`. Subagent của workflow mang `provider: 'workflow'`, lần gọi gemini/agy mang `provider` của CLI đó;
+  - `removeSession`, `endedSessions`, hộp thư chat, socket nhận tin, giới hạn tin mỗi phút, `recentSessions`, `lastResumeAt` đều theo `sessionKey`. `provider`/`machine` của sự kiện hook do server gán (`sanitizeEvent`: `claude@local`), không lấy từ payload;
+  - phiên agy (`lib/external-session.js`) có id `agy@local:<id>`; `remove()` vẫn nhận dạng cũ `agy:<id>`, nên `lib/agy-watch.js` không phải sửa;
+  - `names.json`: Claude cục bộ vẫn dùng session id thô, phiên khác dùng `sessionKey`. `renameSession` nhận cả hai;
+  - `requireClaude` chặn mọi phiên không phải `claude@local` (chat, mở lại, kill, dừng);
+  - `lib/tasks.js`, `public/tasks.js`, `public/app.js` (chat, danh sách mở lại) dùng `sessionKey`.
+- **`lib/history.js`** (mới):
+  - `createHistory`: `append()` chỉ đưa vào bộ đệm; một write stream (append) ghi theo lô mỗi 1 s vào `data/history/YYYY-MM-DD.jsonl` theo `CLAUDE_OFFICE_TZ`, qua ngày thì đổi file. Stream lỗi thì ghi log một lần, thử lại sau 1 s, 2 s, … tối đa 60 s, không mất bản ghi; `status().error` lên snapshot (`history.error`) và trang hiện "⚠ Không ghi được lịch sử". `flushSync()` chạy khi `SIGINT`, `SIGTERM`, `beforeExit`;
+  - đọc: `page()` đọc ngược theo ngày, tối đa 7 file mỗi lần, con trỏ `<t>-<id>` hoặc `d:<ngày>`, gộp cả bản ghi chưa xuống đĩa, bỏ dòng hỏng và dòng trùng id; `recentSync()` dùng lúc khởi động;
+  - `prune()`: khi khởi động và mỗi 6 giờ, xóa file từ 30 ngày tuổi trở lên (giữ hôm nay và 29 ngày trước);
+  - chỉ mục `session-left` (đọc nền lúc khởi động, cập nhật khi có phiên rời);
+  - `loadOfficeState` (kiểm từng trường; file hỏng thì trạng thái rỗng) và `createStateSaver` (gộp 5 s, ghi file tạm rồi rename, chỉ ghi khi nội dung đổi).
+- **`server.js`**:
+  - `addLog(agent, text, status, tool, kind)`: `kind` thuộc `prompt|tool|delegate|external|attention|error|done|session`. Mỗi dòng log được ghi thêm vào history kèm `sessionKey, sessionId, provider, machine`; text vẫn là chữ đã `short()`. Tool lỗi (có cờ lỗi) nay có thêm một dòng log `error`;
+  - phiên rời (Claude hoặc agy) ghi bản ghi `session-left` gồm `cwd, transcript, provider, machine, name` (và `pid` khi có);
+  - `restoreOffice()` chạy **trước** `server.listen`: nạp 300 dòng log cuối, đặt `seq = max(id đã nạp, seq đã lưu)`, nạp `recentSessions`, và các điều phối có `lastSeen` trong `STALE_SESSION_MS` ở trạng thái `idle`, activity "Khôi phục sau khi khởi động lại", đúng phòng cũ (ghim Sảnh vẫn giữ). Không khôi phục subagent. Phiên cục bộ có PID được kiểm một lần bằng `claudeProcessState(pid, pidCreated)`;
+  - `GET /session/timeline?id=&before=&kinds=` (tối đa 200 bản ghi), `GET /log/history?agent=&before=` (100 dòng), `GET /session/left?page=` (20 mục mỗi trang, `canReopen` chỉ cho `claude@local`). Cả ba cần page token;
+  - `/debug/perf` có thêm `historyBytes`;
+  - `CLAUDE_OFFICE_HISTORY_DAYS=0` tắt ghi lịch sử và khôi phục. `CLAUDE_OFFICE_STATE_SAVE_MS` chỉ dùng cho test.
+- **Trang** (`public/app.js`, `index.html`, `style.css`):
+  - tab "⏱ Dòng thời gian" ở panel chi tiết: các mốc của cả phiên (cả subagent), mới nhất trước, lọc "Mốc chính", từng loại hoặc "Tất cả", nút "Tải thêm"; tự tải lại trang đầu khi phiên có dòng log mới;
+  - Log tab có nút "↑ Tải thêm" đọc dòng cũ hơn của agent đang chọn;
+  - hộp thoại mở phiên: danh sách tiếp tục lấy từ `/session/left`, phân trang 20 mục; phiên không phải `claude@local` vẫn hiện nhưng không chọn được để mở lại;
+  - 27 khóa mới trong cả ba file `public/locales/*.js`.
+- Tài liệu: `README.md` (tính năng, `CLAUDE_OFFICE_HISTORY_DAYS`, dữ liệu trong `data/history/` và `data/office-state.json`).
+
+**Test**
+
+- `test/history.test.js` (12 test): ghi theo lô; đổi file khi qua ngày (đồng hồ giả, múi giờ Asia/Bangkok); xóa file 30 và 66 ngày tuổi, giữ file 29 ngày; đọc ngược đúng thứ tự qua nhiều ngày, giới hạn 7 file; stream lỗi rồi hồi phục; `flushSync`; tắt history; chỉ mục phiên đã rời; `office-state.json` hỏng thì khởi động rỗng; server thật khởi động lại vẫn giữ điều phối, phòng, log, id không trùng, dòng thời gian, danh sách phiên đã rời; `CLAUDE_OFFICE_HISTORY_DAYS=0`.
+- `test/session-key.test.js` (4 test): dạng khóa; khác máy hoặc khác provider ra khóa khác; server thật: phiên agy và phiên Claude cùng `session_id` là hai agent, `SessionEnd` của Claude không xóa agy.
+- `test/external-session.test.js`: đổi id mong đợi sang dạng `sessionKey` (đổi hợp đồng có chủ đích), thêm test cho dạng id cũ và `onLeft`.
+- `OFFICE_TEST_PORT=4420 npm test`: 124/124 qua.
+
+**Kiểm trên máy này**
+
+- `npm run demo` vào server thử (cổng 4420, data tạm), tắt rồi bật lại: 6 điều phối về đúng P1–P6, 84 dòng log còn đủ và cùng id; dòng thời gian của phiên đầu có 14 bản ghi.
+- `/debug/perf` với cùng kịch bản demo: p95 của `handleEvent` là 0,21 ms khi có history, 0,22 ms khi tắt (`CLAUDE_OFFICE_HISTORY_DAYS=0`).
+- `claude -p --settings <file tạm>` thật, hook trỏ vào server thử: ghi `session`, `prompt`, `done`, `session-left`. Sau khi khởi động lại, phiên vẫn ở danh sách đã rời (mở lại được) và dòng thời gian còn đủ.
+- Chrome headless trên trang: tab Dòng thời gian (lọc; "Tất cả" ra 95 dòng), "Tải thêm" của Log, danh sách tiếp tục có phân trang, giọng kiếm hiệp; không có lỗi JavaScript.
+
+**Quyết định**
+
+- Phiên ở máy khác chưa có đường vào (thuộc phase 6), nên test "khác máy" ở server dùng hai provider (agy và Claude); "khác máy" được kiểm ở mức `sessionKey`.
+- Chỉ lưu vào `office-state.json` các điều phối do hook tạo; phiên agy do module của nó tự đưa lại.
+- File "từ 30 ngày tuổi trở lên" bị xóa, để luôn giữ đúng 30 ngày tính cả hôm nay.
+- Bản ghi history giữ thêm `id`, `key`, `args` để nạp lại log và hiện đúng ngôn ngữ.

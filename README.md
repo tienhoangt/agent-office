@@ -14,6 +14,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 - **Live status:** which tool an agent is using, whether it is waiting for subagents, done, or failed. The page also shows context used, tokens per minute, today's cost and the 5-hour block (from `ccusage`).
 - **Chat with open sessions:** a message from the page goes straight into the running Claude session, through the session's messaging channel or a hook-delivered inbox. A closed session is reopened with `claude --resume`. From the page you can also soft-stop a session, close it, or open a new one in a terminal window (Windows Terminal, macOS Terminal/iTerm, or a Linux terminal).
 - **Needs-you flags and notifications:** a session waiting for a permission, asking a question, idle for a while, out of quota or hitting an error is marked on the map and in the sidebar (with a "Needs you" filter), and the tab title counts them, e.g. `(2) AgentOffice`. With "Turn on notifications" the browser also notifies when a session waits for approval, asks, fails or finishes. The office only watches: it never approves or denies anything.
+- **History that survives a restart:** every log line is kept on disk for 30 days. After a server restart the sessions that were open come back (idle, in the room they had) and the log is refilled. Each session has a **Timeline** tab (prompts, delegations, gemini/agy calls, approvals, errors, completions, with a filter by kind), the Log tab can load older lines, and the "resume" list of the new-session dialog pages through every session that left within those 30 days.
 - **Leaves when the terminal closes:** the server checks each session's `claude` process, so an agent leaves the map a few seconds after its terminal is closed.
 - **Gemini CLI and agy:**
   - When Claude calls `gemini` or `agy` from Bash or PowerShell, the call shows up as a robot.
@@ -93,7 +94,8 @@ Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). 
 | `CLAUDE_OFFICE_INBOX=0` | Turn off the hook-delivered inbox |
 | `CLAUDE_OFFICE_SOCKET=0` | Turn off delivery through the session messaging channel |
 | `CLAUDE_OFFICE_AGY_HOME` | agy data folder; `off` turns agy watching off |
-| `CLAUDE_OFFICE_TZ` | Time zone for source polling schedules |
+| `CLAUDE_OFFICE_TZ` | Time zone for source polling schedules, costs and the daily history files |
+| `CLAUDE_OFFICE_HISTORY_DAYS` | Days of history kept in `data/history/` (default 30); `0` turns history and the restore after a restart off |
 | `CLAUDE_OFFICE_STALE_MS` | A Claude session with no known process id leaves after this much silence (default 30 min) |
 | `CLAUDE_OFFICE_LIVENESS_MS` | How often the `claude` processes are checked (default 5000 ms) |
 | `CLAUDE_OFFICE_ERROR_ATTENTION_MS` | How long a failed tool stays flagged when nothing else happens (default 2 min) |
@@ -120,6 +122,7 @@ plans/               Development plans and reports (written in Vietnamese)
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git.
+- History: `data/history/YYYY-MM-DD.jsonl`, one file per day, written in batches and deleted after `CLAUDE_OFFICE_HISTORY_DAYS`; it holds the short log texts the page shows (prompts are cut like in the Log tab), never whole prompts. The open sessions and the recently closed ones are saved to `data/office-state.json`. Timelines, older log lines and the list of sessions that left need the page token; `/debug/perf` shows the size of `data/history`.
 - The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own asset packs go in `data/assets/{characters,furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 packs and 20 MB in total. A character pack needs at least `idle`, `back`, `think` and `talk`.
 - The text of a Claude Code notification is not in the live snapshot; the page reads it with the page token. Browser notifications carry only the room, the session name and the kind of wait.
 - Source credentials live outside `data/` and the repo, in `%LOCALAPPDATA%\claude-office\connectors.json` (`~/.config/claude-office/` elsewhere), restricted to the current user with `icacls`. The page can write them but never reads them back, and they are only sent to `https://` base URLs entered together with their token.

@@ -246,9 +246,9 @@ function schedInfo() {
 const SEEN_KEY = 'office.chatSeen';
 let chatSeen = {};
 try { chatSeen = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') || {}; } catch { chatSeen = {}; }
-const isNewReply = c => !!(c && c.reply && c.reply.t > (chatSeen[c.sessionId] || 0));
-function markChatSeen(sessionId) {
-  chatSeen[sessionId] = Date.now();
+const isNewReply = c => !!(c && c.reply && c.reply.t > (chatSeen[c.sessionKey] || 0));
+function markChatSeen(sessionKey) {
+  chatSeen[sessionKey] = Date.now();
   const keys = Object.keys(chatSeen);
   if (keys.length > 200) keys.sort((x, y) => chatSeen[x] - chatSeen[y]).slice(0, keys.length - 200).forEach(k => delete chatSeen[k]);
   try { localStorage.setItem(SEEN_KEY, JSON.stringify(chatSeen)); } catch { /* storage full or disabled: badge only */ }
@@ -529,7 +529,7 @@ let sched = schedInfo(); // information room data, refreshed on every render
 let connected = false;   // live SSE connection (the Log tab's "Live" badge)
 let renaming = null;     // id of the coordinator whose rename row is open
 let logFilter = 'all';   // Log tab filter: all | shell | thinking
-let chat = null;         // open chat: { sessionId, replyT, hadNew, messages, sent, loading, error, note }
+let chat = null;         // open chat: { sessionKey, sessionId, left, replyT, hadNew, messages, sent, loading, error, note }
 
 // The "attention" filter (sidebar) shows every flagged agent; the others match one state chip.
 const matchesFilter = (a, st) => filterKey === 'all' || (filterKey === 'attention' ? !!a.attention : st.key === filterKey);
@@ -655,6 +655,7 @@ function renderHeader(agents, states) {
     : cost.updatedAt ? t('AgentOffice.Cost.FromCcusageAt', { time: clock(cost.updatedAt) }) : t('AgentOffice.Cost.FromCcusage'),
   cost.warning ? keyedText(cost, 'warning') : ''].filter(Boolean).join('\n');
   $('subtitle').classList.toggle('warn', !!cost.warning);
+  $('history-warn').hidden = !(state.history && state.history.error);
   $('cost-refresh').classList.toggle('spin', !!cost.running);
   $('cost-refresh').disabled = !!cost.running;
 
@@ -887,12 +888,13 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 const logKind = e => (e.tool ? (SHELL_TOOLS.has(e.tool) ? 'shell' : 'tool') : 'thinking');
 let logSig = '';
 let logNote = null; // { text, until } shown under the log input after a send
-function renderLog(entries) {
+// limit: how many of the newest entries are shown (all of them once older lines were loaded).
+function renderLog(entries, limit = 80) {
   document.querySelectorAll('#log-filter button').forEach(b => b.classList.toggle('active', b.dataset.filter === logFilter));
   $('log-live').classList.toggle('off', !connected);
   setText($('log-live'), t(connected ? 'AgentOffice.Log.Live' : 'AgentOffice.Log.Offline'));
   // Oldest first like a terminal; the newest line stays in view unless the user scrolled up.
-  const shown = entries.filter(e => logFilter === 'all' || logKind(e) === logFilter).slice(0, 80).reverse();
+  const shown = entries.filter(e => logFilter === 'all' || logKind(e) === logFilter).slice(0, limit).reverse();
   const sig = `${selectedId}|${logFilter}|${shown.map(e => e.id).join(',')}`;
   if (sig === logSig) return;
   const el = $('d-log');
@@ -930,6 +932,7 @@ function renderSchedDetail(agents, lounge, states) {
   }
   setText($('s-note'), sched.connected ? '' : t('AgentOffice.Sched.NotConnectedNote'));
   renderLog(state.log.filter(e => e.agentId === SCHED_ID || e.who === 'intake-scheduler'));
+  renderTimeline(null);
   $('move-card').hidden = true;
   renderRoomTab('info', null, agents, lounge, states);
 }
@@ -940,7 +943,7 @@ function renderDetail(agents, lounge, states) {
   $('detail-empty').hidden = isSched || !!a;
   $('detail-body').hidden = !isSched && !a;
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
-  for (const tab of ['detail', 'log', 'room']) $(`tab-${tab}`).hidden = tab !== activeTab;
+  for (const tab of ['detail', 'log', 'timeline', 'room']) $(`tab-${tab}`).hidden = tab !== activeTab;
   if (!isSched && !a) return;
 
   // Pieces that only exist for Claude sessions are hidden for the scheduler.
@@ -950,6 +953,7 @@ function renderDetail(agents, lounge, states) {
   $('action-note').hidden = isSched;
   $('log-form').hidden = isSched;
   $('log-note').hidden = isSched;
+  $('log-more').parentElement.hidden = isSched;
   $('rename-btn').hidden = !a || a.kind !== 'claude'; // subagents cannot be renamed
   if (renaming && (!a || renaming !== a.id)) renaming = null;
   $('rename-row').hidden = !renaming;
@@ -1035,7 +1039,12 @@ function renderDetail(agents, lounge, states) {
   }
 
   // Log tab; its input sends to the coordinator with the same rules as the chat.
-  renderLog(state.log.filter(e => e.agentId === a.id));
+  const older = olderLog && olderLog.agentId === a.id ? olderLog : null;
+  renderLog(logEntriesFor(a.id), older ? Infinity : 80); // after a "load more", every line in memory too
+  $('log-more').disabled = !!(older && (older.loading || older.next === null));
+  setText($('log-more-note'), !older ? '' : older.loading ? t('AgentOffice.Common.Loading')
+    : older.error ? t('AgentOffice.Log.LoadMoreFailed', { error: older.error }) : older.next === null ? t('AgentOffice.Log.NoMore') : '');
+  renderTimeline(a);
   const other = isOtherCli(coord);
   const block = sendBlocked(coord, agents) ? busyText() : null;
   $('log-form').hidden = other;
@@ -1133,16 +1142,43 @@ function fillNewDialog() {
   const dirSel = $('new-dir');
   dirSel.replaceChildren(...roots.map(r => Object.assign(document.createElement('option'), { value: r, textContent: r })));
   dirSel.value = roots.find(isHome) || roots[0] || '';
-  // Resumable: sessions that left the office, then the ones still here.
-  const live = (state.agents || []).filter(a => a.kind === 'claude' && !isOtherCli(a) && a.sessionId && a.cwd)
-    .map(a => ({ sessionId: a.sessionId, name: a.name, cwd: a.cwd, live: true }));
-  const items = [...(state.recentSessions || []), ...live];
-  $('new-resume').replaceChildren(...items.map(r => Object.assign(document.createElement('option'), {
-    value: r.sessionId,
-    textContent: `${r.name} · ${r.cwd}${r.live ? t('AgentOffice.NewSession.LiveSuffix') : ''}`,
-  })));
-  $('new-mode').querySelector('option[value="resume"]').disabled = !items.length;
+  loadLeftPage(0);
 }
+
+// Resumable sessions: those that left (GET /session/left, from the history, 20 a page), then on
+// the first page the ones still here. Only local Claude sessions can be reopened; the others are
+// listed but cannot be picked.
+let leftItems = new Map(); // option value (session key) -> session
+let leftPage = 0;
+async function loadLeftPage(page) {
+  const sel = $('new-resume');
+  sel.replaceChildren(Object.assign(document.createElement('option'), { value: '', disabled: true, textContent: t('AgentOffice.Common.Loading') }));
+  let r;
+  try {
+    r = await getJson(`/session/left?page=${page}`);
+  } catch (err) {
+    r = { page: 0, pages: 1, total: 0, items: [] };
+    $('new-note').textContent = t('AgentOffice.NewSession.LeftLoadFailed', { error: err.message });
+  }
+  leftPage = r.page;
+  const live = r.page === 0 ? (state.agents || []).filter(a => a.kind === 'claude' && !isOtherCli(a) && a.sessionId && a.cwd)
+    .map(a => ({ sessionKey: a.sessionKey, sessionId: a.sessionId, name: a.name, cwd: a.cwd, live: true, canReopen: true })) : [];
+  const items = [...(Array.isArray(r.items) ? r.items : []), ...live];
+  leftItems = new Map(items.map(x => [x.sessionKey, x]));
+  sel.replaceChildren(...items.map(x => Object.assign(document.createElement('option'), {
+    value: x.sessionKey, disabled: !x.canReopen,
+    textContent: `${x.name} · ${x.cwd || '—'}${x.live ? t('AgentOffice.NewSession.LiveSuffix') : ''}`
+      + (x.canReopen ? '' : t('AgentOffice.NewSession.NotReopenable', { provider: x.provider, machine: x.machine })),
+  })));
+  const first = items.find(x => x.canReopen);
+  sel.value = first ? first.sessionKey : '';
+  setText($('left-page'), t('AgentOffice.NewSession.Page', { page: r.page + 1, pages: r.pages }));
+  $('left-prev').disabled = r.page <= 0;
+  $('left-next').disabled = r.page + 1 >= r.pages;
+  $('new-mode').querySelector('option[value="resume"]').disabled = !r.total && !live.length;
+}
+$('left-prev').addEventListener('click', () => loadLeftPage(Math.max(0, leftPage - 1)));
+$('left-next').addEventListener('click', () => loadLeftPage(leftPage + 1));
 function syncNewMode() {
   const resume = $('new-mode').value === 'resume';
   $('new-dir-wrap').hidden = resume;
@@ -1160,7 +1196,9 @@ $('new-form').addEventListener('submit', async e => {
   e.preventDefault();
   const resume = $('new-mode').value === 'resume';
   const body = { prompt: $('new-prompt').value.trim() };
-  if (resume) body.resume = $('new-resume').value; else body.dir = $('new-dir').value;
+  const picked = leftItems.get($('new-resume').value);
+  if (resume && !(picked && picked.canReopen)) return;
+  if (resume) body.resume = picked.sessionId; else body.dir = $('new-dir').value;
   $('new-submit').disabled = true;
   try {
     const r = await postJson('/session/new', body);
@@ -1221,6 +1259,129 @@ $('rename-row').addEventListener('submit', async e => {
 });
 
 // ---------- Log tab ----------
+// Older lines of one agent read from the history ("load more"), merged with the live ones.
+let olderLog = null; // { agentId, items, next (cursor; null: nothing older), loading, error }
+function logEntriesFor(agentId) {
+  const live = state.log.filter(e => e.agentId === agentId);
+  if (!olderLog || olderLog.agentId !== agentId) return live;
+  const seen = new Set(live.map(e => e.id));
+  return [...live, ...olderLog.items.filter(e => !seen.has(e.id))].sort((x, y) => (y.t - x.t) || (y.id - x.id));
+}
+$('log-more').addEventListener('click', async () => {
+  const agentId = selectedId;
+  if (!agentId || agentId === SCHED_ID) return;
+  if (!olderLog || olderLog.agentId !== agentId) olderLog = { agentId, items: [], next: undefined, loading: false, error: null };
+  const cur = olderLog;
+  if (cur.loading || cur.next === null) return;
+  // First time: older than the oldest line shown.
+  const shown = logEntriesFor(agentId);
+  const oldest = shown[shown.length - 1];
+  const before = cur.next || (oldest ? `${oldest.t}-${oldest.id}` : '');
+  cur.loading = true;
+  renderAll();
+  try {
+    const r = await getJson(`/log/history?agent=${encodeURIComponent(agentId)}${before ? `&before=${encodeURIComponent(before)}` : ''}`);
+    cur.items.push(...(Array.isArray(r.items) ? r.items : []));
+    cur.next = r.next || null;
+    cur.error = null;
+  } catch (err) {
+    cur.error = err.message;
+  } finally {
+    cur.loading = false;
+    renderAll();
+  }
+});
+
+// ---------- Timeline tab: milestones of the selected agent's session (GET /session/timeline) ----------
+const TL_KIND_KEY = {
+  prompt: 'AgentOffice.Timeline.Kind.Prompt', delegate: 'AgentOffice.Timeline.Kind.Delegate',
+  external: 'AgentOffice.Timeline.Kind.External', attention: 'AgentOffice.Timeline.Kind.Attention',
+  error: 'AgentOffice.Timeline.Kind.Error', done: 'AgentOffice.Timeline.Kind.Done',
+  tool: 'AgentOffice.Timeline.Kind.Tool', session: 'AgentOffice.Timeline.Kind.Session',
+};
+let tlKinds = 'prompt,delegate,external,attention,error,done'; // the filter pill's data-kinds ('' = all)
+let tl = null; // { key, kinds, items, next, olderLoaded, head, loading, error, enabled }
+let tlSig = '';
+const byNewest = (x, y) => (y.t - x.t) || ((y.id || 0) - (x.id || 0));
+function mergeById(a, b) {
+  const seen = new Set(a.map(e => e.id));
+  return [...a, ...b.filter(e => !seen.has(e.id))].sort(byNewest);
+}
+
+async function loadTimeline(older) {
+  const cur = tl;
+  if (!cur || cur.loading) return;
+  cur.loading = true;
+  const q = new URLSearchParams({ id: cur.key, kinds: cur.kinds });
+  if (older && cur.next) q.set('before', cur.next);
+  try {
+    const r = await getJson(`/session/timeline?${q}`);
+    if (tl !== cur) return;
+    const items = Array.isArray(r.items) ? r.items : [];
+    cur.items = older ? mergeById(cur.items, items) : mergeById(items, cur.items);
+    // A reload of the newest page keeps the cursor of the older pages already read.
+    if (older || !cur.olderLoaded) cur.next = r.next || null;
+    if (older) cur.olderLoaded = true;
+    cur.enabled = r.enabled !== false;
+    cur.error = null;
+  } catch (err) {
+    if (tl === cur) cur.error = err.message;
+  } finally {
+    cur.loading = false;
+    if (tl === cur) scheduleRender();
+  }
+}
+
+// a: the selected agent (its whole session is shown), or null for the scheduler.
+function renderTimeline(a) {
+  document.querySelectorAll('#tl-filter button').forEach(b => b.classList.toggle('active', b.dataset.kinds === tlKinds));
+  if (activeTab !== 'timeline') return;
+  const key = a && a.sessionKey;
+  const list = $('tl-list');
+  if (!key) {
+    tl = null;
+    tlSig = '';
+    list.replaceChildren();
+    $('tl-more').hidden = true;
+    setText($('tl-note'), t('AgentOffice.Timeline.Empty'));
+    return;
+  }
+  if (!tl || tl.key !== key || tl.kinds !== tlKinds) {
+    tl = { key, kinds: tlKinds, items: [], next: null, olderLoaded: false, head: null, loading: false, error: null, enabled: true };
+  }
+  // A new log line of this session reloads the newest page.
+  const head = (state.log || []).find(e => e.agentId === key || String(e.agentId).startsWith(`sub:${key}:`));
+  const headId = head ? head.id : 0;
+  if (tl.head !== headId && !tl.loading) { tl.head = headId; loadTimeline(false); }
+  $('tl-more').hidden = !tl.next;
+  $('tl-more').disabled = tl.loading;
+  setText($('tl-note'), tl.loading && !tl.items.length ? t('AgentOffice.Common.Loading')
+    : tl.error ? t('AgentOffice.Timeline.LoadFailed', { error: tl.error })
+    : !tl.items.length ? t('AgentOffice.Timeline.Empty')
+    : tl.next ? '' : t(tl.enabled ? 'AgentOffice.Timeline.End' : 'AgentOffice.Timeline.Off'));
+  const sig = `${key}|${tl.kinds}|${i18nLocale()}|${tl.items.map(e => e.id).join(',')}`;
+  if (sig === tlSig) return;
+  tlSig = sig;
+  const when = ms => new Date(ms).toLocaleString(i18nLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  list.replaceChildren(...tl.items.map(e => {
+    const li = document.createElement('li');
+    li.className = `k-${TL_KIND_KEY[e.kind] ? e.kind : 'session'}`;
+    const time = Object.assign(document.createElement('time'), { textContent: when(e.t) });
+    const kind = Object.assign(document.createElement('span'), { className: 'tl-kind', textContent: t(TL_KIND_KEY[e.kind] || TL_KIND_KEY.session) });
+    const text = Object.assign(document.createElement('span'), { className: 'tl-text' });
+    text.append(Object.assign(document.createElement('span'), { className: 'tl-who', textContent: `${e.who || ''} · ` }), keyedText(e));
+    li.append(time, kind, text);
+    return li;
+  }));
+}
+$('tl-filter').addEventListener('click', e => {
+  const b = e.target.closest('button[data-kinds]');
+  if (!b) return;
+  tlKinds = b.dataset.kinds;
+  renderAll();
+});
+$('tl-more').addEventListener('click', () => loadTimeline(true));
+
 $('log-filter').addEventListener('click', e => {
   const b = e.target.closest('button[data-filter]');
   if (!b) return;
@@ -1246,17 +1407,19 @@ $('log-form').addEventListener('submit', async e => {
 // ---------- chat with a coordinator (live in the office or recently closed) ----------
 $('chat-open').addEventListener('click', () => { const c = selectedCoordinator(); if (c) openChat(c.id); });
 
-// idOrSession: an agent id (a subagent opens its coordinator) or a session id.
-function openChat(idOrSession) {
+// idOrKey: an agent id (a subagent opens its coordinator) or a session key. left: the session from
+// the "sessions that left" list, when it is not in the office.
+function openChat(idOrKey, left = null) {
   const agents = state.agents || [];
-  const a = agents.find(x => x.id === idOrSession);
+  const a = agents.find(x => x.id === idOrKey);
   const c = a ? (a.kind === 'claude' ? a : agents.find(x => x.id === a.parent))
-    : agents.find(x => x.kind === 'claude' && x.sessionId === idOrSession);
+    : agents.find(x => x.kind === 'claude' && x.sessionKey === idOrKey);
   if (isOtherCli(c)) return;
-  const sessionId = c ? c.sessionId : idOrSession;
-  if (!sessionId) return;
-  chat = { sessionId, replyT: c && c.reply ? c.reply.t : 0, hadNew: isNewReply(c), messages: [], sent: [], inbox: [], loading: true, error: null, note: null };
-  markChatSeen(sessionId);
+  const sessionKey = c ? c.sessionKey : idOrKey;
+  if (!sessionKey) return;
+  chat = { sessionKey, sessionId: c ? c.sessionId : left && left.sessionId, left: c ? null : left,
+    replyT: c && c.reply ? c.reply.t : 0, hadNew: isNewReply(c), messages: [], sent: [], inbox: [], loading: true, error: null, note: null };
+  markChatSeen(sessionKey);
   $('chat-input').value = '';
   renderChat();
   renderChatMessages();
@@ -1267,20 +1430,20 @@ function openChat(idOrSession) {
 }
 
 async function loadChat() {
-  const sid = chat && chat.sessionId;
+  const sid = chat && chat.sessionKey;
   if (!sid) return;
   try {
     const r = await getJson(`/session/messages?id=${encodeURIComponent(sid)}`);
-    if (!chat || chat.sessionId !== sid) return;
+    if (!chat || chat.sessionKey !== sid) return;
     chat.messages = Array.isArray(r.messages) ? r.messages : [];
     chat.error = null;
     // Messages sent from here show until the transcript has them.
     const last = chat.messages.length ? chat.messages[chat.messages.length - 1].t || 0 : 0;
     chat.sent = chat.sent.filter(m => m.t > last);
   } catch (err) {
-    if (chat && chat.sessionId === sid) chat.error = err.message;
+    if (chat && chat.sessionKey === sid) chat.error = err.message;
   } finally {
-    if (chat && chat.sessionId === sid) { chat.loading = false; renderChatMessages(); }
+    if (chat && chat.sessionKey === sid) { chat.loading = false; renderChatMessages(); }
   }
   loadInbox();
 }
@@ -1290,11 +1453,11 @@ async function loadChat() {
 let inboxTimer = null;
 async function loadInbox() {
   clearTimeout(inboxTimer);
-  const sid = chat && chat.sessionId;
+  const sid = chat && chat.sessionKey;
   if (!sid || !state.inboxEnabled) return;
   try {
     const r = await getJson(`/session/inbox?id=${encodeURIComponent(sid)}`);
-    if (!chat || chat.sessionId !== sid) return;
+    if (!chat || chat.sessionKey !== sid) return;
     const list = Array.isArray(r.messages) ? r.messages : [];
     const known = new Set(list.map(m => m.id));
     // Gone from the server before reaching an end: the server restarted (the inbox is RAM only).
@@ -1303,15 +1466,15 @@ async function loadInbox() {
     chat.inbox = [...list, ...lost].sort((a, b) => a.t - b.t);
     renderChatMessages();
   } catch { /* the chat history error line already tells */ }
-  if (chat && chat.sessionId === sid && chat.inbox.some(m => !INBOX_FINAL.has(m.status))) {
+  if (chat && chat.sessionKey === sid && chat.inbox.some(m => !INBOX_FINAL.has(m.status))) {
     inboxTimer = setTimeout(loadInbox, 3000);
   }
 }
 
 function chatSessionInfo() {
   const agents = state.agents || [];
-  const live = agents.find(a => a.kind === 'claude' && a.sessionId === chat.sessionId) || null;
-  const recent = live ? null : (state.recentSessions || []).find(r => r.sessionId === chat.sessionId) || null;
+  const live = agents.find(a => a.kind === 'claude' && a.sessionKey === chat.sessionKey) || null;
+  const recent = live ? null : (state.recentSessions || []).find(r => r.sessionKey === chat.sessionKey) || chat.left || null;
   return { live, recent, agents };
 }
 
@@ -1320,7 +1483,7 @@ function renderChat() {
   if (!chat) return;
   const { live, recent, agents } = chatSessionInfo();
   const name = live ? live.name : recent ? recent.name : t('AgentOffice.Chat.SessionFallback');
-  $('chat-avatar').src = spriteUrl(charOf({ kind: 'claude', sessionId: chat.sessionId }), 'talk');
+  $('chat-avatar').src = spriteUrl(charOf({ kind: 'claude', sessionId: chat.sessionId || chat.sessionKey }), 'talk');
   setText($('chat-title'), live
     ? t('AgentOffice.Chat.TitleLive', { name, where: live.dept !== null && live.dept !== undefined ? `P${live.dept + 1}` : t('AgentOffice.Room.Hall') })
     : t('AgentOffice.Chat.TitleLeft', { name }));
@@ -1346,7 +1509,7 @@ function renderChat() {
   const replyT = live && live.reply ? live.reply.t : 0;
   if (replyT && replyT !== chat.replyT && !chat.loading) {
     chat.replyT = replyT;
-    markChatSeen(chat.sessionId);
+    markChatSeen(chat.sessionKey);
     loadChat();
   }
 }
@@ -1392,14 +1555,14 @@ function renderChatMessages() {
 // A message the server marked "resume" (session closed or silent): reopen the session with it.
 async function reopenWith(inboxId) {
   if (!chat) return;
-  const sid = chat.sessionId;
+  const sid = chat.sessionKey;
   try {
     await postJson('/session/message', { id: sid, reopen: inboxId });
-    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Send.Reopened');
+    if (chat && chat.sessionKey === sid) chat.note = t('AgentOffice.Send.Reopened');
   } catch (err) {
-    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Chat.ReopenFailed', { error: err.message });
+    if (chat && chat.sessionKey === sid) chat.note = t('AgentOffice.Chat.ReopenFailed', { error: err.message });
   }
-  if (chat && chat.sessionId === sid) { renderChat(); loadInbox(); }
+  if (chat && chat.sessionKey === sid) { renderChat(); loadInbox(); }
 }
 
 function closeChat() { if ($('chat-dialog').open) $('chat-dialog').close(); }
@@ -1415,13 +1578,13 @@ $('chat-form').addEventListener('submit', async e => {
   if (!chat) return;
   const text = $('chat-input').value.trim();
   if (!text) return;
-  const sid = chat.sessionId;
+  const sid = chat.sessionKey;
   chat.sending = true;
   chat.note = null;
   renderChat();
   try {
     const r = await postJson('/session/message', { id: sid, text });
-    if (!chat || chat.sessionId !== sid) return;
+    if (!chat || chat.sessionKey !== sid) return;
     if (r.queued) chat.inbox.push({ id: r.id, t: Date.now(), text, status: r.via === 'socket' ? 'issued' : 'queued', via: r.via });
     else chat.sent.push({ role: 'user', text, t: Date.now(), pending: true });
     chat.note = sentNote(r);
@@ -1429,17 +1592,17 @@ $('chat-form').addEventListener('submit', async e => {
     renderChatMessages();
     if (r.queued) loadInbox();
   } catch (err) {
-    if (chat && chat.sessionId === sid) chat.note = t('AgentOffice.Send.Failed', { error: err.message });
+    if (chat && chat.sessionKey === sid) chat.note = t('AgentOffice.Send.Failed', { error: err.message });
   } finally {
-    if (chat && chat.sessionId === sid) { chat.sending = false; renderChat(); }
+    if (chat && chat.sessionKey === sid) { chat.sending = false; renderChat(); }
   }
 });
 $('chat-input').addEventListener('input', () => { if (chat && chat.note) { chat.note = null; renderChat(); } });
 $('new-chat').addEventListener('click', () => {
-  const sid = $('new-resume').value;
-  if (!sid) return;
+  const picked = leftItems.get($('new-resume').value);
+  if (!picked || !picked.canReopen) return;
   $('new-dialog').close();
-  openChat(sid);
+  openChat(picked.sessionKey, picked.live ? null : picked);
 });
 
 // ---------- attention: Notification text, tab title, browser notifications ----------
