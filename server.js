@@ -66,6 +66,8 @@ const { createInbox, wrapMessage: inboxWrap, idsIn: inboxIdsIn, hhmm: hhmmText }
 const claudeLaunch = require('./lib/claude-launch');
 const { msg, isMsg, roomArg, labelError, errorMsg, keyed } = require('./lib/labels');
 const { sessionsToRemove } = require('./lib/session-liveness');
+const { sessionKey, parseSessionKey, isSessionKey } = require('./lib/session-key');
+const { createHistory, loadOfficeState, createStateSaver } = require('./lib/history');
 const SERVER_STARTED_AT = Date.now();
 const transcripts = new Map(); // file -> info (see newInfo in lib/transcript-scan.js)
 const SCAN_BUDGET_BYTES = 4 * 1024 * 1024;     // all transcripts together, per tick
@@ -114,6 +116,7 @@ function perfReport() {
     broadcastsLastMinute: perf.broadcasts.length,
     snapshotBytes: perf.snapshotBytes,
     viewers: clients.size,
+    historyBytes: history.sizeBytes(),
     ccusage: costs.warning ? costs.warning.text : null,
   };
 }
@@ -211,17 +214,33 @@ try {
   if (e.code !== 'ENOENT') console.error('names.json unreadable, starting without custom names:', e.message);
 }
 
+// names.json keeps the raw session id for local Claude sessions (as before) and the session key
+// for every other session.
+const isLocalClaude = k => !!k && k.provider === 'claude' && (k.machine || 'local') === 'local';
+const nameKeyOf = k => (isLocalClaude(k) ? k.sessionId : k.sessionKey);
+
 // Custom name, else the transcript title, else the folder name.
 function sessionName(c, info, fallback) {
-  return names.get(c.sessionId) || (info && info.title) || (c.cwd ? path.basename(c.cwd) : null) || fallback;
+  return names.get(nameKeyOf(c)) || (info && info.title) || (c.cwd ? path.basename(c.cwd) : null) || fallback;
+}
+
+// A session reference from a page or module: a session key, or the raw id of a local Claude
+// session. Returns { sessionKey, sessionId, provider, machine }; throws on anything else.
+function sessionRef(ref) {
+  if (typeof ref === 'string' && /^[\w.-]{1,128}$/.test(ref)) return { sessionKey: claudeId(ref), sessionId: ref, provider: 'claude', machine: 'local' };
+  const k = parseSessionKey(ref);
+  if (!k) throw labelError('AgentOffice.Error.BadSessionId');
+  return { sessionKey: ref, ...k };
 }
 
 // Sets (or, with an empty name, clears) the display name of a session. Works for sessions that are
 // not in the office yet too: the name is applied when the session first shows up.
-function renameSession(sessionId, name) {
-  if (typeof sessionId !== 'string' || !/^[\w.-]{1,128}$/.test(sessionId)) throw labelError('AgentOffice.Error.BadSessionId');
+// ref: a session key or the raw id of a local Claude session (see sessionRef).
+function renameSession(ref, name) {
+  const s = sessionRef(ref);
+  const nameKey = nameKeyOf(s);
   const clean = String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SESSION_NAME_MAX);
-  if (clean) names.set(sessionId, clean); else names.delete(sessionId);
+  if (clean) names.set(nameKey, clean); else names.delete(nameKey);
   try {
     fs.mkdirSync(path.dirname(NAMES_FILE), { recursive: true });
     const tmp = `${NAMES_FILE}.tmp`;
@@ -231,11 +250,11 @@ function renameSession(sessionId, name) {
     console.error('names.json write failed:', e.message);
     throw labelError('AgentOffice.Error.RenameSaveFailed');
   }
-  const c = agents.get(claudeId(sessionId)) || coordinators().find(x => x.sessionId === sessionId);
+  const c = agents.get(s.sessionKey);
   if (c) c.name = sessionName(c, c.transcript ? transcripts.get(c.transcript) : null, c.name || 'Claude');
-  const r = recentSessions.find(x => x.sessionId === sessionId);
+  const r = recentSessions.find(x => x.sessionKey === s.sessionKey);
   if (r) r.name = clean || r.defaultName || r.name;
-  return { sessionId, name: c ? c.name : clean || null };
+  return { sessionId: s.sessionId, sessionKey: s.sessionKey, name: c ? c.name : clean || null };
 }
 
 // <session>.jsonl -> <session>/subagents/agent-<id>.jsonl or <session>/subagents/workflows/<run>/agent-<id>.jsonl
@@ -272,6 +291,20 @@ const timers = new Map();
 const rawEvents = [];
 let seq = 0;
 
+// ---------- history on disk (lib/history.js) ----------
+// Every log entry and every session that leaves is appended to data/history/YYYY-MM-DD.jsonl (days
+// in the office time zone) in batches; the coordinators and the recent sessions are saved to
+// data/office-state.json, so a restart brings them back (restoreOffice). CLAUDE_OFFICE_HISTORY_DAYS
+// (default 30) is how many days of files stay; 0 turns history and the restore off (RAM only, as
+// before).
+const OFFICE_TZ = process.env.CLAUDE_OFFICE_TZ || 'Asia/Bangkok';
+const HISTORY_DAYS = (v => (v === undefined || v === '' || !(Number(v) >= 0) ? 30 : Math.floor(Number(v))))(process.env.CLAUDE_OFFICE_HISTORY_DAYS);
+const STATE_FILE = path.join(DATA_DIR, 'office-state.json');
+// Saved-state write delay; shortened by env for tests only.
+const STATE_SAVE_MS = Number(process.env.CLAUDE_OFFICE_STATE_SAVE_MS) > 0 ? Number(process.env.CLAUDE_OFFICE_STATE_SAVE_MS) : 5000;
+const history = createHistory({ dir: path.join(DATA_DIR, 'history'), days: HISTORY_DAYS, timeZone: OFFICE_TZ });
+const stateSaver = createStateSaver({ file: STATE_FILE, delayMs: STATE_SAVE_MS, build: () => officeState() });
+
 const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
 const MODE_BY_TOOL = {
   Read: 'research', Grep: 'research', Glob: 'research', WebFetch: 'research', WebSearch: 'research',
@@ -281,7 +314,11 @@ const MODE_BY_TOOL = {
 };
 
 function now() { return Date.now(); }
-function claudeId(sessionId) { return `claude:${sessionId || 'default'}`; }
+// Agent id of a local Claude session (lib/session-key.js): "claude:<id>".
+function claudeId(sessionId) { return sessionKey({ sessionId: sessionId || 'default' }); }
+// Session key of a hook event. provider and machine are set by whoever received the event (local
+// hooks: claude@local), never taken from the payload.
+function eventKey(p) { return sessionKey({ provider: p.provider, machine: p.machine, sessionId: p.session_id || 'default' }); }
 function list() { return [...agents.values()]; }
 function coordinators() { return list().filter(a => a.kind === 'claude'); }
 
@@ -391,17 +428,23 @@ function moveCoordinator(c, target) {
   return moved;
 }
 
+// A coordinator object (not seated, not in agents yet). Its id is its session key.
+function newCoordinator(key, { provider, machine, sessionId }) {
+  const c = {
+    id: key, kind: 'claude', provider, machine, sessionKey: key, type: 'coordinator', name: 'Claude', model: null,
+    sessionId, status: 'idle', activity: null, mode: null, tool: null, context: null,
+    dept: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
+  };
+  setActivity(c, msg('AgentOffice.Activity.WaitingForCommand'));
+  return c;
+}
+
 function ensureClaude(p) {
   const sessionId = p.session_id || 'default';
-  const id = claudeId(sessionId);
+  const id = eventKey(p);
   let c = agents.get(id);
   if (!c) {
-    c = {
-      id, kind: 'claude', provider: 'claude', type: 'coordinator', name: 'Claude', model: null,
-      sessionId, status: 'idle', activity: null, mode: null, tool: null, context: null,
-      dept: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
-    };
-    setActivity(c, msg('AgentOffice.Activity.WaitingForCommand'));
+    c = newCoordinator(id, { provider: p.provider, machine: p.machine, sessionId });
     agents.set(id, c);
     seatCoordinator(c);
     c.isNew = true; // modules hear about it once the event is applied (see emitModules)
@@ -417,14 +460,20 @@ function ensureClaude(p) {
   return c;
 }
 
-function createSubagent({ key, type, description, sessionId, agentId, toolUseId, background, model }) {
+// coordinator: the session it works for. Its id is "sub:<session key>:<agent or call id>", so the
+// same agent id in two sessions (two machines, two providers) is two subagents. provider: the
+// workflow runner and gemini/agy calls carry their own, other subagents their session's.
+function createSubagent(coordinator, { ref, type, description, agentId, toolUseId, background, model, provider }) {
+  const key = `sub:${coordinator.sessionKey}:${ref}`;
   const old = agents.get(key);
   if (old) removeAgent(old); // a repeated key must not leave the old leave-timer or watch behind
   const a = {
     id: key, kind: 'subagent', type: type || 'subagent', name: displayName(type, agentId),
     model: model || null, description: description || '',
-    sessionId, agentId: agentId || null, toolUseId: toolUseId || null, background: !!background,
-    parent: claudeId(sessionId), status: 'working', activity: null, mode: 'plan',
+    provider: provider || (type === 'workflow-subagent' ? 'workflow' : coordinator.provider), machine: coordinator.machine,
+    sessionKey: coordinator.sessionKey, sessionId: coordinator.sessionId,
+    agentId: agentId || null, toolUseId: toolUseId || null, background: !!background,
+    parent: coordinator.id, status: 'working', activity: null, mode: 'plan',
     tool: null, context: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
   };
   setActivity(a, description || msg('AgentOffice.Activity.TakingTask'));
@@ -560,16 +609,17 @@ function noteNearMiss(command) {
 }
 
 function startExternalCall(claude, p, call) {
-  const sub = createSubagent({
-    key: `ext:${p.tool_use_id || ++seq}`, type: call.kind, description: short(call.prompt || `${call.kind} -p`, 80),
-    sessionId: claude.sessionId, toolUseId: p.tool_use_id, background: (p.tool_input || {}).run_in_background === true,
+  const sub = createSubagent(claude, {
+    ref: `ext:${p.tool_use_id || ++seq}`, type: call.kind, description: short(call.prompt || `${call.kind} -p`, 80),
+    toolUseId: p.tool_use_id, background: (p.tool_input || {}).run_in_background === true,
     model: call.model || (call.kind === 'agy' ? agyDefaultModel() : null),
+    provider: call.kind === 'agy' || call.kind === 'gemini' ? call.kind : undefined,
   });
   sub.external = true; // not a Claude agent: never bound to SubagentStart/Stop, no transcript
   sub.name = `${call.kind}-${crypto.randomBytes(2).toString('hex')}`;
   sub.tool = call.kind;
   sub.mode = 'shell';
-  addLog(sub, msg('AgentOffice.Log.CallingCli', { cli: call.kind, prompt: short(call.prompt || '', 50) }), 'working', p.tool_name);
+  addLog(sub, msg('AgentOffice.Log.CallingCli', { cli: call.kind, prompt: short(call.prompt || '', 50) }), 'working', p.tool_name, 'external');
 }
 
 let responseShapeLogged = false;
@@ -616,7 +666,7 @@ function finishExternal(sub, exitCode, note, failedFlag) {
   const text = note || (failed ? msg('AgentOffice.Activity.ExitError', { code: exitCode }) : msg('AgentOffice.Activity.Completed'));
   setStatus(sub, 'done', text, null, failed);
   if (failed) setAttention(sub, 'error', { detail: text });
-  addLog(sub, text, 'done');
+  addLog(sub, text, 'done', undefined, failed ? 'error' : 'done');
 }
 
 function watchExternal(sub, file) {
@@ -660,8 +710,8 @@ const sameToolUse = (a, p) => (a.toolUseId ?? null) === (p.tool_use_id ?? null);
 
 // PostToolUse of a shell call: finish (or start following) the pseudo-subagent it created.
 function endExternalCall(p, failed) {
-  const sessionId = p.session_id || 'default';
-  const sub = findSubagent(a => a.external && a.sessionId === sessionId && a.status !== 'done' && sameToolUse(a, p));
+  const key = eventKey(p);
+  const sub = findSubagent(a => a.external && a.sessionKey === key && a.status !== 'done' && sameToolUse(a, p));
   if (!sub || externalWatches.has(sub.id)) return;
   if (sub.background && !failed) {
     const file = backgroundOutputFile(p.tool_response);
@@ -674,23 +724,30 @@ function endExternalCall(p, failed) {
 
 // The coordinator's turn ended: foreground work it started cannot still be running (an interrupt
 // sends no PostToolUse). Background subagents and background shell calls keep going.
-function finishForegroundWork(sessionId) {
+function finishForegroundWork(key) {
   for (const a of list()) {
-    if (a.kind !== 'subagent' || a.sessionId !== sessionId || a.status !== 'working' || a.background) continue;
+    if (a.kind !== 'subagent' || a.sessionKey !== key || a.status !== 'working' || a.background) continue;
     const ended = msg('AgentOffice.Activity.EndedWithTurn');
     clearAttention(a); // an interrupted turn closes the permission prompts of its foreground work
     if (a.external) finishExternal(a, null, ended);
-    else if (a.toolUseId) { setStatus(a, 'done', ended, null); addLog(a, ended, 'done'); }
+    else if (a.toolUseId) { setStatus(a, 'done', ended, null); addLog(a, ended, 'done', undefined, 'done'); }
   }
 }
 
 // text: plain text or msg(key, args); a log entry carries key/args for the page and the
-// Vietnamese text for everything else.
-function addLog(agent, text, status, tool) {
+// Vietnamese text for everything else. kind (history and the session timeline): prompt, tool,
+// delegate, external, attention, error, done or session; without one, a tool call is 'tool' and
+// anything else 'session'. Every entry also goes to the history on disk with its session.
+const LOG_KINDS = new Set(['prompt', 'tool', 'delegate', 'external', 'attention', 'error', 'done', 'session']);
+function addLog(agent, text, status, tool, kind) {
   const m = isMsg(text) ? text : null;
-  log.unshift({ id: ++seq, t: now(), who: agent.name, agentId: agent.id, text: m ? m.text : text,
-    key: m ? m.key : undefined, args: m && m.args ? m.args : undefined, status, tool: tool || undefined });
+  const entry = { id: ++seq, t: now(), who: agent.name, agentId: agent.id, text: m ? m.text : text,
+    key: m ? m.key : undefined, args: m && m.args ? m.args : undefined, status, tool: tool || undefined,
+    kind: LOG_KINDS.has(kind) ? kind : tool ? 'tool' : 'session' };
+  log.unshift(entry);
   if (log.length > MAX_LOG) log.length = MAX_LOG;
+  history.append({ ...entry, sessionKey: agent.sessionKey || null, sessionId: agent.sessionId || null,
+    provider: agent.provider || null, machine: agent.machine || null });
 }
 
 // ---------- attention flags (lib/attention.js) ----------
@@ -738,7 +795,7 @@ function sessionAttention(params) {
 // matters: one older than the newest event of its session, or than the session's end, is dropped
 // (a late SessionStart must not reset a working session, nor bring back one that already ended).
 const ENDED_SESSION_KEEP_MS = 10 * 60000;
-const endedSessions = new Map(); // sessionId -> hook start time of its SessionEnd (pruned by housekeeping)
+const endedSessions = new Map(); // session key -> hook start time of its SessionEnd (pruned by housekeeping)
 // nonce: of the signed hook request; messages handed to the hook in the answer are issued with it.
 function handleEvent(p, ts = null, nonce = null) {
   const ev = p.hook_event_name || p.event || 'Unknown';
@@ -746,27 +803,29 @@ function handleEvent(p, ts = null, nonce = null) {
     session: p.session_id, tool_use_id: p.tool_use_id, notification_type: p.notification_type, keys: p.keys });
   if (rawEvents.length > 200) rawEvents.length = 200;
 
-  const sessionId = p.session_id || 'default';
+  const key = eventKey(p);
+  // Subagents are looked up by agent_id within their own session only.
+  const subOf = agentId => findSubagent(a => a.sessionKey === key && a.agentId === agentId);
   if (ts && ASYNC_EVENTS.has(ev)) {
-    const known = agents.get(claudeId(sessionId));
+    const known = agents.get(key);
     // A report (PermissionRequest, Notification) is ordered against the events of its own agent
     // only: a newer event of a parallel subagent must not drop the main conversation's report.
     const report = ATTENTION_EVENTS.has(ev);
-    const self = report && p.agent_id ? findSubagent(a => a.agentId === p.agent_id) : known;
+    const self = report && p.agent_id ? subOf(p.agent_id) : known;
     const selfTs = self ? (report ? self.eventTs : self.lastEventTs) : 0;
-    const newest = Math.max(selfTs || 0, endedSessions.get(sessionId) || 0);
+    const newest = Math.max(selfTs || 0, endedSessions.get(key) || 0);
     if (ts < newest) {
       rawEvents[0].stale = true;
-      return { claude: known || { id: claudeId(sessionId) }, hookOutput: null };
+      return { claude: known || { id: key }, hookOutput: null };
     }
   }
   const claude = ensureClaude(p);
   if (ts) claude.lastEventTs = Math.max(claude.lastEventTs || 0, ts);
-  if (ts && ev === 'SessionEnd') endedSessions.set(sessionId, ts);
-  let insideSub = p.agent_id ? findSubagent(a => a.agentId === p.agent_id) : null;
+  if (ts && ev === 'SessionEnd') endedSessions.set(key, ts);
+  let insideSub = p.agent_id ? subOf(p.agent_id) : null;
   // A subagent whose SubagentStart was missed (server restarted, hook added mid-run) still gets a character.
   if (p.agent_id && !insideSub && ev !== 'SubagentStart' && ev !== 'SubagentStop') {
-    insideSub = createSubagent({ key: `sub:${p.agent_id}`, type: p.agent_type, sessionId, agentId: p.agent_id });
+    insideSub = createSubagent(claude, { ref: p.agent_id, type: p.agent_type, agentId: p.agent_id });
   }
   if (insideSub) refreshSubagent(insideSub);
   const owner = insideSub || claude;
@@ -787,12 +846,12 @@ function handleEvent(p, ts = null, nonce = null) {
   switch (ev) {
     case 'SessionStart':
       setStatus(claude, 'idle', msg('AgentOffice.Activity.JustArrived'), null);
-      addLog(claude, msg('AgentOffice.Log.SessionStarted'), 'idle');
+      addLog(claude, msg('AgentOffice.Log.SessionStarted'), 'idle', undefined, 'session');
       break;
 
     case 'UserPromptSubmit':
       setStatus(claude, 'working', msg('AgentOffice.Activity.ReadingRequest'), 'plan');
-      addLog(claude, msg('AgentOffice.Log.PromptReceived', { prompt: short(p.prompt, 50) }), 'working');
+      addLog(claude, msg('AgentOffice.Log.PromptReceived', { prompt: short(p.prompt, 50) }), 'working', undefined, 'prompt');
       // A message sent through the session's inbox socket opened this turn: it arrived.
       if (INBOX_ON && !p.agent_id) confirmSeen(claude, new Set(inboxIdsIn(p.prompt)));
       break;
@@ -803,14 +862,14 @@ function handleEvent(p, ts = null, nonce = null) {
       if (tool === 'Workflow' && !insideSub) noteWorkflowLaunch(claude, input);
       if (SUBAGENT_TOOLS.has(tool) && !insideSub) {
         const type = input.subagent_type || input.name || 'general-purpose';
-        const sub = createSubagent({
-          key: `sub:${p.tool_use_id || ++seq}`, type, description: short(input.description, 50),
-          sessionId, toolUseId: p.tool_use_id, background: input.run_in_background === true,
+        const sub = createSubagent(claude, {
+          ref: p.tool_use_id || ++seq, type, description: short(input.description, 50),
+          toolUseId: p.tool_use_id, background: input.run_in_background === true,
           model: input.model ? prettyModel(input.model) || input.model : null,
         });
-        addLog(claude, msg('AgentOffice.Log.Delegated', { name: sub.name, description: short(input.description, 40) }), 'working');
+        addLog(claude, msg('AgentOffice.Log.Delegated', { name: sub.name, description: short(input.description, 40) }), 'working', undefined, 'delegate');
       } else {
-        addLog(owner, toolDetail(tool, input), 'working', tool);
+        addLog(owner, toolDetail(tool, input), 'working', tool, 'tool');
         const call = SHELL_TOOLS.has(tool) ? geminiCall(input.command) : null;
         if (call) startExternalCall(claude, p, call);
         else if (SHELL_TOOLS.has(tool)) noteNearMiss(input.command);
@@ -822,12 +881,12 @@ function handleEvent(p, ts = null, nonce = null) {
     case 'PostToolUseFailure': {
       const failed = ev === 'PostToolUseFailure';
       if (SUBAGENT_TOOLS.has(tool) && !insideSub) {
-        const sub = findSubagent(a => !a.external && a.sessionId === sessionId && a.status !== 'done' && sameToolUse(a, p));
+        const sub = findSubagent(a => !a.external && a.sessionKey === key && a.status !== 'done' && sameToolUse(a, p));
         // Background subagents return immediately; their SubagentStop marks them done.
         if (sub && !sub.background) {
           setStatus(sub, 'done', msg(failed ? 'AgentOffice.Activity.Failed' : 'AgentOffice.Activity.Completed'), undefined, failed);
           if (failed) setAttention(sub, 'error', { detail: msg('AgentOffice.Log.EndedWithError') });
-          addLog(sub, msg(failed ? 'AgentOffice.Log.EndedWithError' : 'AgentOffice.Log.HandedOver'), 'done');
+          addLog(sub, msg(failed ? 'AgentOffice.Log.EndedWithError' : 'AgentOffice.Log.HandedOver'), 'done', undefined, failed ? 'error' : 'done');
         }
         setStatus(claude, 'working', msg('AgentOffice.Activity.ReviewingSubagent'), 'plan');
         claude.tool = null;
@@ -835,21 +894,24 @@ function handleEvent(p, ts = null, nonce = null) {
         setStatus(owner, 'working', failed ? msg('AgentOffice.Activity.ToolFailed', { tool }) : msg('AgentOffice.Activity.Thinking'), undefined, failed);
         owner.tool = null;
         // A refused permission and an interrupt (Esc) also end as a failure: not an error to report.
-        if (failed && !hadPermission && !p.is_interrupt) setAttention(owner, 'error', { detail: msg('AgentOffice.Activity.ToolFailed', { tool }) });
+        if (failed && !hadPermission && !p.is_interrupt) {
+          setAttention(owner, 'error', { detail: msg('AgentOffice.Activity.ToolFailed', { tool }) });
+          addLog(owner, msg('AgentOffice.Activity.ToolFailed', { tool }), owner.status, tool, 'error');
+        }
         if (SHELL_TOOLS.has(tool)) endExternalCall(p, failed);
       }
       break;
     }
 
     case 'SubagentStart': {
-      let sub = findSubagent(a => a.agentId === p.agent_id);
+      let sub = subOf(p.agent_id);
       if (!sub) {
         // Bind to the oldest pending subagent of the same type spawned by the Task/Agent tool.
         // Fall back to any pending one only when the payload has no type (never steal for workflow agents).
-        const pending = list().filter(a => a.kind === 'subagent' && !a.external && !a.agentId && a.sessionId === sessionId);
+        const pending = list().filter(a => a.kind === 'subagent' && !a.external && !a.agentId && a.sessionKey === key);
         sub = pending.find(a => a.type === p.agent_type) || (p.agent_type ? null : pending[0]);
         if (sub) sub.agentId = p.agent_id;
-        else sub = createSubagent({ key: `sub:${p.agent_id}`, type: p.agent_type, sessionId, agentId: p.agent_id });
+        else sub = createSubagent(claude, { ref: p.agent_id, type: p.agent_type, agentId: p.agent_id });
       }
       refreshSubagent(sub);
       setStatus(sub, 'working', sub.description || msg('AgentOffice.Activity.ReadingBrief'), 'plan');
@@ -857,21 +919,21 @@ function handleEvent(p, ts = null, nonce = null) {
     }
 
     case 'SubagentStop': {
-      const sub = findSubagent(a => a.agentId === p.agent_id)
-        || (p.agent_id ? null : findSubagent(a => !a.external && a.sessionId === sessionId && a.status === 'working'));
+      const sub = p.agent_id ? subOf(p.agent_id)
+        : findSubagent(a => !a.external && a.sessionKey === key && a.status === 'working');
       if (sub && sub.status !== 'done') {
         refreshSubagent(sub);
         setStatus(sub, 'done', msg('AgentOffice.Activity.Completed'), null);
-        addLog(sub, msg('AgentOffice.Activity.Completed'), 'done');
+        addLog(sub, msg('AgentOffice.Activity.Completed'), 'done', undefined, 'done');
       }
       break;
     }
 
     case 'Stop':
-      if (!p.agent_id) finishForegroundWork(sessionId);
+      if (!p.agent_id) finishForegroundWork(key);
       // A soft stop asked from the page wins over the inbox: the turn ends.
       if (claude.stopRequested) { claude.stopRequested = false; claude.stopping = false; }
-      else if (!p.agent_id && nonce && INBOX_ON && inbox.hasQueued(sessionId)) {
+      else if (!p.agent_id && nonce && INBOX_ON && inbox.hasQueued(key)) {
         // Messages are waiting: the answer blocks the stop and Claude goes on with them. Only queued
         // messages block, so a Stop that comes back with stop_hook_active and an empty inbox ends
         // the turn (no loop); a message that is never acknowledged fails after 3 issues.
@@ -880,12 +942,12 @@ function handleEvent(p, ts = null, nonce = null) {
         break;
       }
       setStatus(claude, 'done', msg('AgentOffice.Activity.TaskDone'), null);
-      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done');
+      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done', undefined, 'done');
       break;
 
     case 'SessionEnd':
-      removeSession(sessionId);
-      addLog(claude, msg('AgentOffice.Log.LeftOffice'), 'idle');
+      addLog(claude, msg('AgentOffice.Log.LeftOffice'), 'idle', undefined, 'session');
+      removeSession(key);
       break;
 
     // Reports only (async hooks): the office never answers allow/deny.
@@ -893,7 +955,7 @@ function handleEvent(p, ts = null, nonce = null) {
       const detail = toolDetail(tool, input);
       const known = owner.attention && owner.attention.kind === 'permission' && owner.attentionCall === toolKey(tool, detail.text);
       setAttention(owner, 'permission', { detail, call: toolKey(tool, detail.text) });
-      if (!known) addLog(owner, msg('AgentOffice.Log.PermissionRequested', { detail }), owner.status, tool);
+      if (!known) addLog(owner, msg('AgentOffice.Log.PermissionRequested', { detail }), owner.status, tool, 'attention');
       break;
     }
 
@@ -902,12 +964,12 @@ function handleEvent(p, ts = null, nonce = null) {
       if (!kind) { addLog(owner, msg('AgentOffice.Log.Notification', { type: p.notification_type || '?' }), owner.status); break; }
       // The ~6 s reminder of a prompt PermissionRequest already flagged keeps that flag (and its
       // time, so the page does not notify twice); without agent_id it may be a subagent's prompt.
-      const waiting = kind === 'permission' && [owner, ...(p.agent_id ? [] : list().filter(a => a.sessionId === sessionId))]
+      const waiting = kind === 'permission' && [owner, ...(p.agent_id ? [] : list().filter(a => a.sessionKey === key))]
         .find(a => a.attention && a.attention.kind === 'permission');
       if (waiting) { if (p.message) waiting.attentionMessage = p.message; break; }
       const fresh = !owner.attention || owner.attention.kind !== kind;
       setAttention(owner, kind, { message: p.message });
-      if (fresh) addLog(owner, msg(ATTENTION_LOG[kind]), owner.status);
+      if (fresh) addLog(owner, msg(ATTENTION_LOG[kind]), owner.status, undefined, 'attention');
       break;
     }
 
@@ -925,7 +987,7 @@ function handleEvent(p, ts = null, nonce = null) {
       claude.stopRequested = false;
       claude.stopping = false;
       setStatus(claude, 'idle', msg('AgentOffice.Activity.StoppedFromOffice'), null);
-      addLog(claude, msg('AgentOffice.Activity.StoppedFromOffice'), 'idle');
+      addLog(claude, msg('AgentOffice.Activity.StoppedFromOffice'), 'idle', undefined, 'session');
     }
   }
   // Messages from the page, handed to the main conversation (never to a subagent's hooks) at a tool
@@ -933,7 +995,7 @@ function handleEvent(p, ts = null, nonce = null) {
   let inboxIds = null;
   const toolEnd = ev === 'PostToolUse' || ev === 'PostToolUseFailure';
   if (!hookOutput && !p.agent_id && nonce && INBOX_ON && (toolEnd || deliverOnStop)) {
-    const taken = inbox.take(sessionId, nonce, inboxWrap, HOOK_TEXT_MAX);
+    const taken = inbox.take(key, nonce, inboxWrap, HOOK_TEXT_MAX);
     if (taken.length) {
       const text = taken.map(inboxWrap).join('\n\n');
       hookOutput = deliverOnStop ? { decision: 'block', reason: text }
@@ -943,7 +1005,7 @@ function handleEvent(p, ts = null, nonce = null) {
     } else if (deliverOnStop) {
       // Nothing fitted after all (cannot happen with one message under the limit): stop normally.
       setStatus(claude, 'done', msg('AgentOffice.Activity.TaskDone'), null);
-      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done');
+      addLog(claude, msg('AgentOffice.Log.TaskEnded'), 'done', undefined, 'done');
     }
   }
   broadcast();
@@ -963,20 +1025,21 @@ const inbox = createInbox({ textMax: 4000 });
 // Inbox timers (ack timeout, ttl, silent or gone sessions) and confirmation of socket deliveries
 // from the session's transcript.
 const INBOX_TICK_MS = 2000;
+// Inbox boxes are keyed by session key.
 function inboxTick() {
-  const lastSeenOf = sid => {
-    const c = agents.get(claudeId(sid));
+  const lastSeenOf = key => {
+    const c = agents.get(key);
     return c && c.provider === 'claude' ? c.lastSeen || 0 : null;
   };
   const changed = inbox.tick(lastSeenOf);
-  for (const sid of inbox.sessions()) {
-    if (!inbox.issuedVia(sid, 'socket').length) continue;
+  for (const key of inbox.sessions()) {
+    if (!inbox.issuedVia(key, 'socket').length) continue;
     // The session may have left meanwhile: its transcript is still known from recentSessions.
-    const c = agents.get(claudeId(sid));
-    const recent = c ? null : recentSessions.find(r => r.sessionId === sid);
+    const c = agents.get(key);
+    const recent = c ? null : recentSessions.find(r => r.sessionKey === key);
     const file = c ? c.transcript : recent && recent.transcript;
     const info = file ? scanQueue.enqueue(file, { tail: true }) : null;
-    if (info && confirmSeen(c || { sessionId: sid }, info.inboxSeen)) changed.add(sid);
+    if (info && confirmSeen(c || { sessionKey: key }, info.inboxSeen)) changed.add(key);
   }
   if (changed.size) broadcast();
 }
@@ -984,8 +1047,8 @@ function inboxTick() {
 // Socket messages the conversation shows (ids: a Set) are delivered. Returns how many.
 function confirmSeen(c, ids) {
   if (!ids.size) return 0;
-  const pending = inbox.issuedVia(c.sessionId, 'socket').filter(id => ids.has(id));
-  const n = pending.length ? inbox.seen(c.sessionId, ids) : 0;
+  const pending = inbox.issuedVia(c.sessionKey, 'socket').filter(id => ids.has(id));
+  const n = pending.length ? inbox.seen(c.sessionKey, ids) : 0;
   if (n && c.id) addLog(c, msg('AgentOffice.Log.InboxDelivered', { n, ids: pending.map(i => `#${i}`).join(', ') }), c.status);
   return n;
 }
@@ -997,26 +1060,40 @@ if (INBOX_ON) {
 
 const STOPPABLE_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart']);
 
-// Sessions that left recently, so the page can reopen them with claude --resume.
+// Sessions that left recently (kept in RAM and in office-state.json), so the page can reopen them
+// with claude --resume. The longer list comes from the session-left records of the history.
 const recentSessions = [];
-function removeSession(sessionId) {
-  const c = agents.get(claudeId(sessionId));
+const RECENT_MAX = 20;
+
+// A coordinator left: one session-left record in the history (any provider, any machine).
+function noteSessionLeft(c) {
+  const info = c.transcript ? transcripts.get(c.transcript) : null;
+  history.append({ id: ++seq, t: now(), kind: 'session-left', sessionKey: c.sessionKey, sessionId: c.sessionId,
+    provider: c.provider, machine: c.machine || 'local', name: c.name, cwd: c.cwd || null, transcript: c.transcript || null,
+    pid: c.pid || null, pidCreated: c.pidCreated || null,
+    defaultName: (info && info.title) || (c.cwd ? path.basename(c.cwd) : null) });
+}
+
+function removeSession(key) {
+  const c = agents.get(key);
+  if (c) noteSessionLeft(c);
   // Only a Claude session can be reopened with --resume.
   if (c && c.cwd && c.provider === 'claude') {
-    const i = recentSessions.findIndex(r => r.sessionId === sessionId);
+    const i = recentSessions.findIndex(r => r.sessionKey === key);
     if (i >= 0) recentSessions.splice(i, 1);
     const info = c.transcript ? transcripts.get(c.transcript) : null;
     recentSessions.unshift({
-      sessionId, name: c.name, cwd: c.cwd, leftAt: now(), transcript: c.transcript || null, pid: c.pid || null,
+      sessionKey: key, sessionId: c.sessionId, provider: c.provider, machine: c.machine || 'local',
+      name: c.name, cwd: c.cwd, leftAt: now(), transcript: c.transcript || null, pid: c.pid || null,
       pidCreated: c.pidCreated || null,
       defaultName: (info && info.title) || path.basename(c.cwd),
     });
-    recentSessions.length = Math.min(recentSessions.length, 20);
+    recentSessions.length = Math.min(recentSessions.length, RECENT_MAX);
   }
-  for (const a of list()) if (a.sessionId === sessionId) removeAgent(a);
-  messagingSockets.delete(sessionId);
+  for (const a of list()) if (a.sessionKey === key) removeAgent(a);
+  messagingSockets.delete(key);
   // What the session did not get yet can only reach it by reopening it (the page offers that).
-  inbox.sessionGone(sessionId);
+  inbox.sessionGone(key);
   rebalanceDepartments();
 }
 
@@ -1025,7 +1102,8 @@ function removeSession(sessionId) {
 const { createExternalSessions } = require('./lib/external-session');
 const externalSessions = createExternalSessions({
   agents, now, seatCoordinator, removeAgent, rebalanceDepartments, setStatus, addLog, broadcast,
-  nameFor: sessionId => names.get(sessionId) || null,
+  nameFor: key => names.get(key) || null,
+  onLeft: noteSessionLeft,
 });
 // upsertExternalSession({ provider, sessionId, cwd, status, activity, model }) -> agent
 const upsertExternalSession = payload => externalSessions.upsert(payload);
@@ -1036,7 +1114,7 @@ const removeExternalSession = id => externalSessions.remove(id);
 // only by hiding buttons on the page.
 const CLAUDE_ONLY = 'AgentOffice.Error.ClaudeOnly';
 function requireClaude(c) {
-  if (c && c.provider !== 'claude') throw labelError(CLAUDE_ONLY);
+  if (c && !isLocalClaude(c)) throw labelError(CLAUDE_ONLY);
   return c;
 }
 
@@ -1076,13 +1154,15 @@ setInterval(() => {
 // coordinator however long it is silent. Subagents leave with it (removeSession), and the end is
 // recorded like a SessionEnd so a late async event cannot bring the session back.
 function livenessTick() {
-  const leaving = sessionsToRemove(coordinators(), { now: now(), staleMs: STALE_SESSION_MS });
-  for (const { sessionId, reason } of leaving) {
-    const c = agents.get(claudeId(sessionId));
+  // Asked by agent id (the session key), so the answer names the exact session.
+  const byKey = coordinators().map(c => ({ provider: c.provider, pid: c.pid, lastSeen: c.lastSeen, sessionId: c.id }));
+  const leaving = sessionsToRemove(byKey, { now: now(), staleMs: STALE_SESSION_MS });
+  for (const { sessionId: key, reason } of leaving) {
+    const c = agents.get(key);
     if (!c) continue;
-    endedSessions.set(sessionId, now());
-    removeSession(sessionId);
-    if (reason === 'gone') addLog(c, msg('AgentOffice.Log.TerminalClosed'), 'idle');
+    endedSessions.set(key, now());
+    if (reason === 'gone') addLog(c, msg('AgentOffice.Log.TerminalClosed'), 'idle', undefined, 'session');
+    removeSession(key);
   }
   if (leaving.length) broadcast();
 }
@@ -1321,8 +1401,8 @@ async function killSession(c) {
       await new Promise(r => setTimeout(r, 500));
     }
     if (alive()) throw labelError('AgentOffice.Error.KillFailed');
-    addLog(c, msg('AgentOffice.Log.SessionKilled', { pid }), 'idle');
-    removeSession(c.sessionId);
+    addLog(c, msg('AgentOffice.Log.SessionKilled', { pid }), 'idle', undefined, 'session');
+    removeSession(c.sessionKey);
   } finally {
     c.killing = false;
   }
@@ -1363,7 +1443,7 @@ setInterval(() => {
 // background every few minutes and only while someone watches. Session cost includes subagents.
 const { execFile } = require('child_process');
 const COST_REFRESH_MS = 5 * 60000;
-const COST_TIMEZONE = process.env.CLAUDE_OFFICE_TZ || 'Asia/Bangkok';
+const COST_TIMEZONE = OFFICE_TZ;
 const BLOCK_REFRESH_MS = 60000;
 const costs = { sessions: new Map(), today: null, updatedAt: null, attemptAt: null, running: false, error: null,
   block: null, blockAt: null, blockRunning: false, warning: null };
@@ -1478,7 +1558,7 @@ function claudeCost(row) {
 }
 
 function applyCost(a) {
-  if (a.kind === 'claude') a.cost = costs.sessions.get(a.sessionId) || null;
+  if (a.kind === 'claude') a.cost = isLocalClaude(a) ? costs.sessions.get(a.sessionId) || null : null;
 }
 
 setInterval(() => { if (clients.size) inBackground('cost refresh', refreshCosts()); }, COST_REFRESH_MS).unref();
@@ -1679,13 +1759,14 @@ function snapshot() {
   return {
     agents: all.map(a => a.kind === 'claude'
       ? { ...publicAgent(a), waiting: all.filter(s => s.parent === a.id && s.status === 'working').length,
-        inboxCount: inbox.count(a.sessionId), inboxSocket: messagingSockets.has(a.sessionId) }
+        inboxCount: inbox.count(a.sessionKey), inboxSocket: messagingSockets.has(a.sessionKey) }
       : publicAgent(a)),
     log,
     tokensPerMinute: tokensPerMinute(),
     roots: allowedRoots(),
-    recentSessions: recentSessions.filter(r => !agents.has(claudeId(r.sessionId))).slice(0, 10)
-      .map(({ sessionId, name, cwd, leftAt }) => ({ sessionId, name, cwd, leftAt })),
+    recentSessions: recentSessions.filter(r => !agents.has(r.sessionKey)).slice(0, 10)
+      .map(({ sessionKey, sessionId, provider, machine, name, cwd, leftAt }) => ({ sessionKey, sessionId, provider, machine, name, cwd, leftAt })),
+    history: history.status(),
     cost: { today: costs.today, updatedAt: costs.updatedAt, running: costs.running, ...keyed('error', costs.error),
       block: costs.block, ...keyed('warning', costs.warning) },
     plan: { limits: plan.limits, updatedAt: plan.updatedAt, ...keyed('error', plan.error) },
@@ -1732,6 +1813,7 @@ const BROADCAST_COALESCE_MS = 150;
 let broadcastTimer = null;
 let lastSent = '';
 function broadcast() {
+  if (history.enabled) stateSaver.touch(); // every change goes through here; unchanged state is not rewritten
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(flushBroadcast, BROADCAST_COALESCE_MS);
 }
@@ -1873,6 +1955,8 @@ function sanitizeEvent(raw) {
   const agentId = raw.agent_id ?? undefined;
   if (agentId !== undefined && !(typeof agentId === 'string' && AGENT_ID.test(agentId))) throw new Error('invalid agent_id');
   return {
+    // Hooks posting to /event run on this machine and are Claude Code's (see eventKey).
+    provider: 'claude', machine: 'local',
     hook_event_name: textField(raw.hook_event_name, 64) || textField(raw.event, 64),
     session_id: sessionId,
     cwd: typeof raw.cwd === 'string' && raw.cwd.length <= PATH_MAX && isLocalAbsolute(raw.cwd) ? raw.cwd : undefined,
@@ -1964,7 +2048,7 @@ function handleHookPost(req, res) {
 
 // POST /event/socket {session_id, socket, token}: the inbox address of a Claude session. Kept in
 // messagingSockets only (never on the agent, in the snapshot, on disk or in logs).
-const messagingSockets = new Map(); // sessionId -> { socket, token }
+const messagingSockets = new Map(); // session key -> { socket, token }
 function handleSocketPost(req, res) {
   handleHookRequest(req, res, body => {
     if (!SOCKET_ON) return { ok: true, ignored: true };
@@ -1974,7 +2058,7 @@ function handleSocketPost(req, res) {
     if (!hookAuth.isMessagingToken(body.token)) throw new Error('invalid token');
     const c = agents.get(claudeId(sid));
     if (!c || c.provider !== 'claude') return { ok: true, ignored: true };
-    messagingSockets.set(sid, { socket: body.socket, token: body.token });
+    messagingSockets.set(c.sessionKey, { socket: body.socket, token: body.token });
     broadcast();
     return { ok: true };
   });
@@ -1990,7 +2074,7 @@ function handleAckPost(req, res) {
       throw new Error('invalid ids');
     }
     if (typeof body.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(body.nonce)) throw new Error('invalid nonce');
-    const n = inbox.ack(sid, body.ids, body.nonce);
+    const n = inbox.ack(claudeId(sid), body.ids, body.nonce);
     if (n) {
       const c = agents.get(claudeId(sid));
       if (c) addLog(c, msg('AgentOffice.Log.InboxDelivered', { n, ids: body.ids.map(i => `#${i}`).join(', ') }), c.status);
@@ -2019,7 +2103,7 @@ const PAGE_ACTIONS = new Set(['/cost/refresh', '/move', '/session/stop', '/sessi
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MESSAGE_MAX = 4000;
 const RESEND_GUARD_MS = 60000; // a session just reopened cannot be reopened again meanwhile
-const lastResumeAt = new Map(); // sessionId -> time it was reopened (pruned by housekeeping)
+const lastResumeAt = new Map(); // session key -> time it was reopened (pruned by housekeeping)
 
 // An agent's coordinator: the agent itself when it is one, otherwise its parent.
 function ownerOf(a) {
@@ -2032,16 +2116,26 @@ function coordinatorOf(id) {
   return c;
 }
 
-// The session a chat refers to: an agent id (a subagent means its coordinator), the session id of a
-// coordinator in the office, or the session id of a session that left recently.
+// A session that left: the recent list first, then the session-left records of the history.
+function findLeft(key) {
+  return recentSessions.find(x => x.sessionKey === key) || history.findLeft(key);
+}
+
+// The session a chat refers to: an agent id (a subagent means its coordinator; a coordinator's id
+// is its session key), the raw session id of a local Claude session, or a session that left.
+// Only local Claude sessions: chat, reopen and their transcripts are refused for any other.
 function chatSession(id) {
   id = typeof id === 'string' ? id : '';
   if (!id) throw labelError('AgentOffice.Error.SessionIdMissing');
-  const c = requireClaude(ownerOf(agents.get(id) || agents.get(claudeId(id))));
+  const raw = /^[\w.-]{1,128}$/.test(id);
+  const c = requireClaude(ownerOf(agents.get(id) || (raw ? agents.get(claudeId(id)) : null)));
   if (externalSessions.hasSessionId(id)) throw labelError(CLAUDE_ONLY);
-  if (c) return { live: c, sessionId: c.sessionId, name: c.name, cwd: c.cwd, pid: c.pid, pidCreated: c.pidCreated, transcript: c.transcript };
-  const r = recentSessions.find(x => x.sessionId === id);
-  if (r) return { live: null, sessionId: r.sessionId, name: r.name, cwd: r.cwd, pid: r.pid, pidCreated: r.pidCreated, transcript: r.transcript };
+  const pick = (x, live) => ({ live, sessionKey: x.sessionKey, sessionId: x.sessionId, provider: x.provider, machine: x.machine || 'local',
+    name: x.name, cwd: x.cwd, pid: x.pid, pidCreated: x.pidCreated, transcript: x.transcript });
+  if (c) return pick(c, c);
+  const key = raw ? claudeId(id) : isSessionKey(id) ? id : null;
+  const r = key && findLeft(key);
+  if (r) return pick(requireClaude(r), null);
   throw labelError('AgentOffice.Error.SessionNotFound');
 }
 
@@ -2053,17 +2147,18 @@ function chatSession(id) {
 // after an inbox message), so a "working" status left over from it does not block.
 async function resumeSession(s, prompt, { processGone = false } = {}) {
   requireClaude(s.live);
+  requireClaude(s);
   if (externalSessions.hasSessionId(s.sessionId)) throw labelError(CLAUDE_ONLY);
   if (!processGone && s.live && (s.live.status === 'working' || list().some(x => x.parent === s.live.id && x.status === 'working'))) {
     throw labelError('AgentOffice.Error.SessionBusy');
   }
   if (!UUID.test(s.sessionId)) throw labelError('AgentOffice.Error.BadSessionId');
   checkSessionRoot(s);
-  if (now() - (lastResumeAt.get(s.sessionId) || 0) < RESEND_GUARD_MS) {
+  if (now() - (lastResumeAt.get(s.sessionKey) || 0) < RESEND_GUARD_MS) {
     throw labelError('AgentOffice.Error.JustReopened');
   }
   // Claim the session before the (slow) process check, so a double send cannot open two terminals.
-  lastResumeAt.set(s.sessionId, now());
+  lastResumeAt.set(s.sessionKey, now());
   try {
     if (s.pid) {
       const proc = await claudeProcessState(s.pid, s.pidCreated);
@@ -2072,7 +2167,7 @@ async function resumeSession(s, prompt, { processGone = false } = {}) {
     }
     openSession({ dir: s.cwd, prompt, resume: s.sessionId });
   } catch (e) {
-    lastResumeAt.delete(s.sessionId);
+    lastResumeAt.delete(s.sessionKey);
     throw e;
   }
 }
@@ -2087,15 +2182,15 @@ function checkSessionRoot(s) {
 
 // At most MESSAGES_PER_MINUTE messages a minute go into one open session.
 const MESSAGES_PER_MINUTE = 6;
-const messageTimes = new Map(); // sessionId -> times of accepted messages (last minute)
-function takeMessageSlot(sessionId) {
-  const recent = (messageTimes.get(sessionId) || []).filter(t => now() - t < 60000);
+const messageTimes = new Map(); // session key -> times of accepted messages (last minute)
+function takeMessageSlot(key) {
+  const recent = (messageTimes.get(key) || []).filter(t => now() - t < 60000);
   if (recent.length >= MESSAGES_PER_MINUTE) {
-    messageTimes.set(sessionId, recent);
+    messageTimes.set(key, recent);
     throw labelError('AgentOffice.Error.TooManyMessages', { n: MESSAGES_PER_MINUTE });
   }
   recent.push(now());
-  messageTimes.set(sessionId, recent);
+  messageTimes.set(key, recent);
 }
 
 // Writes one message into the session's own inbox socket (Claude Code cross-session messaging):
@@ -2121,15 +2216,15 @@ function writeToSocket(target, text) {
 // Puts a message into an open session: through its inbox socket when known (it reaches even an
 // idle session), else into the inbox the hooks drain. Logged on the page either way.
 async function queueMessage(c, text, { watchSilence }) {
-  takeMessageSlot(c.sessionId);
-  const m = inbox.add(c.sessionId, text, { watchSilence });
+  takeMessageSlot(c.sessionKey);
+  const m = inbox.add(c.sessionKey, text, { watchSilence });
   let via = 'hook';
-  const target = SOCKET_ON ? messagingSockets.get(c.sessionId) : null;
+  const target = SOCKET_ON ? messagingSockets.get(c.sessionKey) : null;
   if (target && await writeToSocket(target, inboxWrap(m))) {
-    inbox.markSocket(c.sessionId, m.id);
+    inbox.markSocket(c.sessionKey, m.id);
     via = 'socket';
   } else if (target) {
-    messagingSockets.delete(c.sessionId); // the pipe is gone or refused: stop trying it
+    messagingSockets.delete(c.sessionKey); // the pipe is gone or refused: stop trying it
   }
   addLog(c, msg(via === 'socket' ? 'AgentOffice.Log.PageMessageSocket' : 'AgentOffice.Log.PageMessageHook', { time: hhmmText(m.t), id: m.id }), c.status);
   return { queued: true, id: m.id, via, idle: c.status !== 'working', sessionId: c.sessionId };
@@ -2145,10 +2240,10 @@ async function sendSessionMessage(body) {
   const s = chatSession(body.id);
   if (body.reopen !== undefined) {
     if (!INBOX_ON || typeof body.reopen !== 'string' || !/^[a-f0-9]{8}$/.test(body.reopen)) throw labelError('AgentOffice.Error.BadInboxId');
-    const m = inbox.get(s.sessionId, body.reopen);
+    const m = inbox.get(s.sessionKey, body.reopen);
     if (!m || m.status !== 'resume') throw labelError('AgentOffice.Error.NotWaitingReopen');
     await resumeSession(s, m.text, { processGone: true });
-    inbox.reopened(s.sessionId, m.id);
+    inbox.reopened(s.sessionKey, m.id);
     if (s.live) addLog(s.live, msg('AgentOffice.Log.ReopenWithMessage', { id: m.id }), s.live.status);
     return { body: { opened: true, sessionId: s.sessionId } };
   }
@@ -2176,7 +2271,7 @@ async function sendSessionMessage(body) {
 // Message text: page token, like the chat history.
 function sessionInbox(params) {
   const s = chatSession(params.get('id'));
-  return { sessionId: s.sessionId, enabled: INBOX_ON, messages: inbox.list(s.sessionId) };
+  return { sessionId: s.sessionId, enabled: INBOX_ON, messages: inbox.list(s.sessionKey) };
 }
 
 // GET /session/messages?id=... : chat history of a session. Conversation text is more sensitive
@@ -2239,7 +2334,7 @@ async function pageAction(pathname, body) {
       const a = agents.get(String(body.id || ''));
       if (!a || a.kind !== 'claude') throw labelError('AgentOffice.Error.RenameCoordinatorOnly');
       if (body.name !== undefined && body.name !== null && typeof body.name !== 'string') throw labelError('AgentOffice.Error.BadName');
-      return { body: renameSession(a.sessionId, body.name) };
+      return { body: renameSession(a.sessionKey, body.name) };
     }
     case '/session/message':
       return sendSessionMessage(body);
@@ -2316,10 +2411,12 @@ function route(req, res) {
     try { return sendJson(res, 200, sessionMessages(searchParams)); }
     catch (e) { return sendJson(res, 400, errorBody(e)); }
   }
-  // Module reads (task prompts, source settings) are as sensitive as chat history: page token too.
-  if (req.method === 'GET' && moduleGets.has(pathname)) {
+  // Module reads (task prompts, source settings) and history reads are as sensitive as chat
+  // history: page token too.
+  const tokenGet = req.method === 'GET' && (moduleGets.get(pathname) || HISTORY_GETS.get(pathname));
+  if (tokenGet) {
     if (!tokenEquals(req.headers['x-office-token'], PAGE_TOKEN)) return sendJson(res, 403, { error: 'bad token' });
-    Promise.resolve().then(() => moduleGets.get(pathname)(searchParams))
+    Promise.resolve().then(() => tokenGet(searchParams))
       .then(out => sendJson(res, 200, out), e => sendJson(res, 400, errorBody(e)));
     return;
   }
@@ -2348,6 +2445,150 @@ const server = http.createServer((req, res) => {
     else res.destroy();
   }
 });
+
+// ---------- saved state, restore after a restart, history reads ----------
+const TIMELINE_MAX = 200;   // records per timeline page
+const LOG_PAGE_MAX = 100;   // older log lines per "load more"
+const LEFT_PAGE_SIZE = 20;  // sessions per page of the "left" list
+const HISTORY_PRUNE_MS = 6 * 3600000;
+
+// What data/office-state.json holds (no time stamp of its own, so an unchanged office is not
+// rewritten). Coordinators of other CLIs are left out: their own module brings them back.
+function officeState() {
+  const pick = (x, fields) => Object.fromEntries(fields.map(f => [f, x[f] ?? null]));
+  return {
+    version: 1, seq,
+    recentSessions: recentSessions.map(r => pick(r, ['sessionKey', 'sessionId', 'provider', 'machine', 'name', 'cwd',
+      'transcript', 'pid', 'pidCreated', 'leftAt', 'defaultName'])),
+    coordinators: coordinators().filter(c => !externalSessions.isExternal(c)).map(c => ({
+      ...pick(c, ['sessionKey', 'sessionId', 'provider', 'machine', 'name', 'cwd', 'transcript', 'pid', 'pidCreated',
+        'dept', 'joinedAt', 'lastSeen']),
+      pinHall: !!c.pinHall,
+    })),
+  };
+}
+
+// Runs once, before the server listens (a hook that arrives early must find the restored
+// coordinator, not create a second one). Brings back the last MAX_LOG log lines, seq (so new ids
+// never repeat old ones), the recent sessions, and the coordinators seen within STALE_SESSION_MS:
+// idle, in the department they had, until their next real event. Subagents are not restored (no
+// way to know whether they still run). A restored local session with a known pid is checked once
+// against its process (claudeProcessState also compares the creation time); other machines and
+// providers have no pid.
+function restoreOffice() {
+  if (!history.enabled) return;
+  const saved = loadOfficeState(STATE_FILE);
+  const { records, maxId } = history.recentSync(MAX_LOG, r => r.kind !== 'session-left');
+  seq = Math.max(seq, saved.seq, maxId);
+  for (const r of records) {
+    log.push({ id: r.id, t: r.t, who: r.who, agentId: r.agentId, text: r.text, key: r.key, args: r.args,
+      status: r.status, tool: r.tool, kind: r.kind });
+  }
+  for (const r of saved.recentSessions.slice(0, RECENT_MAX)) {
+    recentSessions.push({ ...r, transcript: transcriptPath(r.transcript) || null, pid: isLocalClaude(r) ? r.pid : null });
+  }
+  const back = saved.coordinators.filter(s => s.provider === 'claude' && now() - s.lastSeen <= STALE_SESSION_MS && !agents.has(s.sessionKey))
+    .sort((x, y) => x.joinedAt - y.joinedAt);
+  const made = back.map(s => {
+    const c = newCoordinator(s.sessionKey, s);
+    Object.assign(c, { name: s.name || 'Claude', cwd: s.cwd || undefined, transcript: transcriptPath(s.transcript),
+      pid: isLocalClaude(s) ? s.pid : null, pidCreated: isLocalClaude(s) ? s.pidCreated : null,
+      joinedAt: s.joinedAt, lastSeen: s.lastSeen, pinHall: s.pinHall });
+    setActivity(c, msg('AgentOffice.Activity.RestoredAfterRestart'));
+    agents.set(c.id, c);
+    const info = c.transcript ? scanQueue.enqueue(c.transcript, { tail: true }) : null;
+    c.name = sessionName(c, info, c.name);
+    applyTranscript(c, info);
+    return [c, s];
+  });
+  // Saved departments first, then everyone else as on arrival.
+  for (const [c, s] of made) if (s.dept !== null && !coordinators().some(o => o !== c && o.dept === s.dept)) giveDept(c, s.dept);
+  for (const [c] of made) {
+    if (c.room) continue;
+    if (c.pinHall) sendToHall(c); else seatCoordinator(c);
+  }
+  rebalanceDepartments();
+  if (made.length) console.log(`restored ${made.length} coordinator(s) and ${records.length} log line(s) from history`);
+  for (const [c] of made) {
+    if (!c.pid) continue;
+    inBackground('restored session check', claudeProcessState(c.pid, c.pidCreated).then(state => {
+      if ((state !== 'gone' && state !== 'other') || agents.get(c.id) !== c) return;
+      endedSessions.set(c.id, now());
+      addLog(c, msg('AgentOffice.Log.TerminalClosed'), 'idle', undefined, 'session');
+      removeSession(c.id);
+      broadcast();
+    }));
+  }
+}
+
+// What the page gets of a history record.
+const logView = r => ({ id: r.id, t: r.t, who: r.who, agentId: r.agentId, text: r.text, key: r.key, args: r.args,
+  status: r.status, tool: r.tool, kind: r.kind });
+// An agent belongs to a session: the coordinator's id is the key, a subagent's starts with it.
+const ofSession = (agentId, key) => agentId === key || String(agentId).startsWith(`sub:${key}:`);
+
+// GET /session/timeline?id=<session key, agent id or local session id>&before=<cursor>&kinds=a,b:
+// up to TIMELINE_MAX records of one session, newest first; next is the cursor of the older page.
+async function sessionTimeline(params) {
+  const id = String(params.get('id') || '');
+  const a = agents.get(id);
+  const key = a ? a.sessionKey : sessionRef(id).sessionKey;
+  const kinds = new Set(String(params.get('kinds') || '').split(',').filter(k => LOG_KINDS.has(k)));
+  const want = r => r.kind !== 'session-left' && (!kinds.size || kinds.has(r.kind));
+  if (!history.enabled) {
+    return { sessionKey: key, enabled: false, next: null,
+      items: log.filter(e => ofSession(e.agentId, key) && want(e)).slice(0, TIMELINE_MAX).map(logView) };
+  }
+  const { items, next } = await history.page({ before: params.get('before'), limit: TIMELINE_MAX,
+    match: `"sessionKey":${JSON.stringify(key)}`, filter: r => r.sessionKey === key && want(r) });
+  return { sessionKey: key, enabled: true, next, items: items.map(logView) };
+}
+
+// GET /log/history?agent=<agent id>&before=<cursor>: older log lines of one agent (the Log tab's
+// "load more"), newest first.
+async function logHistory(params) {
+  const agentId = String(params.get('agent') || '');
+  if (!agentId || agentId.length > 400) throw labelError('AgentOffice.Error.AgentNotFound');
+  const { items, next } = await history.page({ before: params.get('before'), limit: LOG_PAGE_MAX,
+    match: `"agentId":${JSON.stringify(agentId)}`, filter: r => r.agentId === agentId && r.kind !== 'session-left' });
+  return { agentId, next, items: items.map(logView) };
+}
+
+// GET /session/left?page=<0-based>: sessions that left and are not back, newest first, from the
+// history (30 days) merged with the recent list. Only local Claude sessions can be reopened.
+function leftSessionsPage(params) {
+  const page = Math.max(0, Math.floor(Number(params.get('page')) || 0));
+  const all = new Map();
+  for (const r of recentSessions) all.set(r.sessionKey, { ...r, t: r.leftAt });
+  for (const r of history.leftSessions()) if (!all.has(r.sessionKey) || all.get(r.sessionKey).t < r.t) all.set(r.sessionKey, r);
+  const items = [...all.values()].filter(r => !agents.has(r.sessionKey)).sort((x, y) => y.t - x.t);
+  const pages = Math.max(1, Math.ceil(items.length / LEFT_PAGE_SIZE));
+  return {
+    page, pages, total: items.length,
+    items: items.slice(page * LEFT_PAGE_SIZE, (page + 1) * LEFT_PAGE_SIZE).map(r => ({
+      sessionKey: r.sessionKey, sessionId: r.sessionId, provider: r.provider, machine: r.machine || 'local',
+      name: names.get(nameKeyOf(r)) || r.name || r.defaultName || r.sessionId, cwd: r.cwd || null, leftAt: r.t,
+      canReopen: isLocalClaude(r) && !!r.cwd && UUID.test(r.sessionId),
+    })),
+  };
+}
+const HISTORY_GETS = new Map([['/session/timeline', sessionTimeline], ['/log/history', logHistory], ['/session/left', leftSessionsPage]]);
+
+// Buffered history lines and the saved state reach the disk before the process ends.
+function flushToDisk() {
+  if (!history.enabled) return;
+  history.flushSync();
+  stateSaver.flushSync();
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { flushToDisk(); process.exit(0); });
+process.on('beforeExit', flushToDisk);
+
+restoreOffice();
+if (history.enabled) {
+  inBackground('history index', history.loadLeftIndex());
+  inBackground('history prune', history.prune());
+  setInterval(() => inBackground('history prune', history.prune()), HISTORY_PRUNE_MS).unref();
+}
 
 // ---------- feature modules ----------
 // Each module in lib/ exports init(ctx) and optionally:

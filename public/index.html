@@ -114,6 +114,7 @@
     <button class="icon-btn" id="cost-refresh" title="Làm mới chi phí (chạy ccusage)" aria-label="Làm mới chi phí" data-i18n-title="AgentOffice.Header.CostRefreshTitle" data-i18n-aria-label="AgentOffice.Header.CostRefresh">↻</button>
     <label class="icon-btn lang-pick" title="Ngôn ngữ nhãn" data-i18n-title="AgentOffice.Language.Picker"><span data-lang-short></span><select data-lang-picker aria-label="Ngôn ngữ nhãn" data-i18n-aria-label="AgentOffice.Language.Picker"></select></label>
     <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
+    <span class="conn off" id="history-warn" hidden data-i18n="AgentOffice.History.WriteFailed" data-i18n-title="AgentOffice.History.WriteFailedTitle">⚠ Không ghi được lịch sử</span>
     <button class="btn primary" id="new-open" type="button" title="Mở một phiên Claude mới trong Windows Terminal" data-i18n-title="AgentOffice.Header.NewSessionTitle" data-i18n="AgentOffice.Header.NewSession">＋ Điều phối agent</button>
     <button class="icon-btn" id="toggle-right" title="Ẩn/hiện chi tiết" aria-label="Ẩn/hiện chi tiết" data-i18n-title="AgentOffice.Header.ToggleDetail" data-i18n-aria-label="AgentOffice.Header.ToggleDetail">◨</button>
   </header>
@@ -165,6 +166,7 @@
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="detail" class="active" data-i18n="AgentOffice.Detail.TabDetail">ⓘ Chi tiết</button>
           <button role="tab" data-tab="log" data-i18n="AgentOffice.Detail.TabLog">☰ Log</button>
+          <button role="tab" data-tab="timeline" data-i18n="AgentOffice.Detail.TabTimeline">⏱ Dòng thời gian</button>
           <button role="tab" data-tab="room" data-i18n="AgentOffice.Detail.TabRoom">⊞ Phòng</button>
         </div>
         <section class="tab" id="tab-detail">
@@ -220,11 +222,30 @@
             <span class="live-badge" id="log-live">● Live</span>
           </div>
           <ol class="log terminal" id="d-log"></ol>
+          <div class="log-more-row">
+            <button class="btn link-btn" id="log-more" type="button" data-i18n="AgentOffice.Log.LoadMore">↑ Tải thêm</button>
+            <span class="muted small" id="log-more-note"></span>
+          </div>
           <form class="send-row" id="log-form">
             <input id="log-input" type="text" maxlength="4000" placeholder="Gửi lệnh hoặc ghi chú..." aria-label="Gửi lệnh tới agent" data-i18n-placeholder="AgentOffice.Log.InputPlaceholder" data-i18n-aria-label="AgentOffice.Log.InputLabel" autocomplete="off">
             <button class="icon-btn send" id="log-send" type="submit" aria-label="Gửi lệnh" title="Gửi" data-i18n-aria-label="AgentOffice.Log.Send" data-i18n-title="AgentOffice.Common.Send">➤</button>
           </form>
           <div class="muted small" id="log-note"></div>
+        </section>
+        <section class="tab" id="tab-timeline" hidden>
+          <div class="pills wrap" id="tl-filter" role="group" aria-label="Lọc dòng thời gian theo loại" data-i18n-aria-label="AgentOffice.Timeline.FilterLabel">
+            <button type="button" data-kinds="prompt,delegate,external,attention,error,done" class="active" data-i18n="AgentOffice.Timeline.Milestones">Mốc chính</button>
+            <button type="button" data-kinds="prompt" data-i18n="AgentOffice.Timeline.Kind.Prompt">Prompt</button>
+            <button type="button" data-kinds="delegate" data-i18n="AgentOffice.Timeline.Kind.Delegate">Giao việc</button>
+            <button type="button" data-kinds="external" data-i18n="AgentOffice.Timeline.Kind.External">Gọi CLI</button>
+            <button type="button" data-kinds="attention" data-i18n="AgentOffice.Timeline.Kind.Attention">Chờ duyệt</button>
+            <button type="button" data-kinds="error" data-i18n="AgentOffice.Timeline.Kind.Error">Lỗi</button>
+            <button type="button" data-kinds="done" data-i18n="AgentOffice.Timeline.Kind.Done">Hoàn thành</button>
+            <button type="button" data-kinds="" data-i18n="AgentOffice.Common.All">Tất cả</button>
+          </div>
+          <ol class="timeline" id="tl-list"></ol>
+          <button class="btn link-btn" id="tl-more" type="button" data-i18n="AgentOffice.Timeline.LoadMore">Tải thêm</button>
+          <div class="muted small" id="tl-note"></div>
         </section>
         <section class="tab" id="tab-room" hidden>
           <div class="card" id="r-where-card">
@@ -267,6 +288,11 @@
       <div id="new-resume-wrap" hidden>
         <label class="label" for="new-resume" data-i18n="AgentOffice.NewSession.Session">Phiên</label>
         <select id="new-resume"></select>
+        <div class="pager">
+          <button class="mini-btn" id="left-prev" type="button" title="Trang trước" aria-label="Trang trước" data-i18n-title="AgentOffice.NewSession.PrevPage" data-i18n-aria-label="AgentOffice.NewSession.PrevPage">‹</button>
+          <span class="mono small" id="left-page"></span>
+          <button class="mini-btn" id="left-next" type="button" title="Trang sau" aria-label="Trang sau" data-i18n-title="AgentOffice.NewSession.NextPage" data-i18n-aria-label="AgentOffice.NewSession.NextPage">›</button>
+        </div>
         <button class="btn link-btn" id="new-chat" type="button" data-i18n="AgentOffice.NewSession.ViewChat">💬 Xem chat của phiên này</button>
       </div>
       <label class="label" for="new-prompt" data-i18n="AgentOffice.NewSession.Prompt">Lời nhắn đầu tiên (tuỳ chọn)</label>

@@ -555,3 +555,22 @@ a.view:hover { color: var(--text); background: var(--high); }
 .person[data-attn="question"] .sprite { border-radius: 10px; box-shadow: 0 0 0 2px var(--t-orange); }
 @keyframes attn-blink { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .person[data-attn="permission"] .pill { animation: none; } }
+
+/* Log "load more", session timeline, pager of the sessions that left */
+.log-more-row { display: flex; align-items: center; gap: 8px; }
+.pills.wrap { flex-wrap: wrap; }
+.timeline {
+  list-style: none; margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--lowest); border: 1px solid var(--line);
+  max-height: 56vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 16px;
+}
+.timeline li { display: grid; grid-template-columns: auto auto 1fr; gap: 2px 8px; align-items: baseline; word-break: break-word; }
+.timeline time { font: 400 11px/16px var(--mono); color: var(--outline); white-space: nowrap; }
+.timeline .tl-kind { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--high); color: var(--muted); white-space: nowrap; }
+.timeline .tl-text { min-width: 0; }
+.timeline .tl-who { color: var(--muted); }
+.timeline .k-prompt .tl-kind { color: var(--t-blue); }
+.timeline .k-delegate .tl-kind, .timeline .k-external .tl-kind { color: var(--t-violet); }
+.timeline .k-attention .tl-kind { color: var(--t-orange); }
+.timeline .k-error .tl-kind { color: var(--t-red); }
+.timeline .k-done .tl-kind { color: var(--t-green); }
+.pager { display: flex; align-items: center; gap: 8px; }

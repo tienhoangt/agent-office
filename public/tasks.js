@@ -133,7 +133,10 @@ const scheduleDetail = coalesced(async () => {
 
 // ---------- live session info from the snapshot ----------
 const coordinators = () => (state.agents || []).filter(a => a.kind === 'claude');
-const sessionOf = task => (task.sessionId ? coordinators().find(c => c.sessionId === task.sessionId) || null : null);
+// Tasks open local Claude sessions; such a session's key (its coordinator's sessionKey) is
+// "claude:<session id>".
+const taskKey = task => (task.sessionId ? `claude:${task.sessionId}` : null);
+const sessionOf = task => (task.sessionId ? coordinators().find(c => c.sessionKey === taskKey(task)) || null : null);
 const ownerOf = k => coordinators().find(c => c.dept === k) || null;
 
 function liveStatus(task) {
@@ -292,13 +295,13 @@ function promptOf(task) {
 
 function renderRoomOptions(task) {
   const sel = $('d-room');
-  const sig = coordinators().map(c => `${c.dept}:${c.name}:${c.sessionId}`).join('|') + `#${task.id}`;
+  const sig = coordinators().map(c => `${c.dept}:${c.name}:${c.sessionKey}`).join('|') + `#${task.id}`;
   if (sig !== roomSig) {
     roomSig = sig;
     const keep = sel.dataset.task === task.id ? sel.value : null;
     sel.replaceChildren(...Array.from({ length: DEPARTMENTS }, (_, k) => {
       const owner = ownerOf(k);
-      const mine = owner && owner.sessionId === task.sessionId;
+      const mine = owner && !!task.sessionId && owner.sessionKey === taskKey(task);
       return h('option', { value: `dept${k}`, text: `P${k + 1} · ${owner ? owner.name + (mine ? t('AgentOffice.Tasks.Dispatch.OwnSession') : '') : t('AgentOffice.Tasks.Dispatch.EmptyRoom')}` });
     }));
     const firstFree = Array.from({ length: DEPARTMENTS }, (_, k) => k).find(k => !ownerOf(k));
@@ -311,7 +314,7 @@ function renderRoomOptions(task) {
 function renderRoomPreview(task) {
   const k = Number($('d-room').value.slice(4));
   const owner = ownerOf(k);
-  const mine = owner && task.sessionId && owner.sessionId === task.sessionId;
+  const mine = owner && task.sessionId && owner.sessionKey === taskKey(task);
   const room = `P${k + 1}`;
   const text = !owner ? t('AgentOffice.Tasks.Preview.Free', { room })
     : t(mine ? 'AgentOffice.Tasks.Preview.Mine' : 'AgentOffice.Tasks.Preview.Swap', { room, name: owner.name });
