@@ -78,7 +78,7 @@ test('every data-i18n* key in the pages exists in Vietnamese', () => {
 test('every literal key in page scripts and server code exists in Vietnamese', () => {
   const vi = viKeys();
   const files = [
-    ...['app.js', 'tasks.js', 'sources.js', 'settings.js', 'appearance.js', 'machines.js', 'i18n.js'].map(f => path.join(PUBLIC, f)),
+    ...['app.js', 'tasks.js', 'sources.js', 'settings.js', 'appearance.js', 'machines.js', 'usage.js', 'i18n.js'].map(f => path.join(PUBLIC, f)),
     path.join(ROOT, 'server.js'),
     ...fs.readdirSync(path.join(ROOT, 'lib')).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, 'lib', f)),
   ];
