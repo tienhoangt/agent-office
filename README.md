@@ -20,6 +20,7 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
   - An agy session you open in its own terminal shows up too, read-only.
 - **Task board** (`/tasks.html`): give tasks to agents and follow their status.
 - **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab.
+- **Characters** (`/appearance.html`): choose the character set in use (a set is a whole cast; the shipped characters are the set "default"), then, within it, the character of each subagent type and each provider, and which characters unassigned agents are drawn from. The 🎭 button in an agent's detail panel changes the character of that session, that subagent type, or every Gemini/agy/Codex call. Agents already on the map change at once, in every open tab, and the choice is kept in `data/appearance.json`.
 - **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen with the button in the top bar. See [docs/labels-i18n.md](docs/labels-i18n.md).
 
 | Task board | Sources |
@@ -103,7 +104,7 @@ plans/               Development plans and reports (written in Vietnamese)
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git.
-- The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own asset packs go in `data/assets/{characters,furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 packs and 20 MB in total. A character pack needs at least `idle`, `back`, `think` and `talk`.
+- The office look lives in `data/appearance.json` (a `.bak` is kept before each save; a broken file is renamed `.corrupt-<time>`). Your own character sets go in `data/assets/characters/<set>/<character>/<pose>.png` (an optional `manifest.json` with `name` and `license` beside the character folders), furniture and emote packs in `data/assets/{furniture,emotes}/<pack>/`: a folder copied there is picked up within about 10 s. Only checked PNGs (at most 512×512 and 512 KB, no animation or trailing data) are served, under `/user-assets/`; at most 50 sets and packs and 20 MB in total. Each character needs at least `idle`, `back`, `think` and `talk`; a set is usable with at least one such character.
 - The text of a Claude Code notification is not in the live snapshot; the page reads it with the page token. Browser notifications carry only the room, the session name and the kind of wait.
 - The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.
 
