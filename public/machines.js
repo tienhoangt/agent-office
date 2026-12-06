@@ -3,6 +3,7 @@
 // Machine names are user text: they only ever go into textContent.
 'use strict';
 
+followOfficeTheme(); // the office theme (public/office-theme.js)
 applyI18n(); // static page text first
 
 const $ = id => document.getElementById(id);

@@ -4,6 +4,7 @@
 // choices (a plan hash it was shown, roots, a time zone, on/off).
 'use strict';
 
+followOfficeTheme(); // the office theme (public/office-theme.js)
 applyI18n(); // static page text first: everything below may overwrite parts of it
 
 const $ = id => document.getElementById(id);

@@ -34,6 +34,7 @@ function officeRoomColor(appearance, key) {
 // The preset as a class on <html> (theme-light, theme-night, theme-kiemhiep; none for default) and each allowed
 // colour override as an inline variable; an override no longer set is removed.
 function applyOfficeTheme(theme) {
+  if (typeof rememberOfficeTheme === 'function') rememberOfficeTheme(theme);
   const root = document.documentElement;
   const preset = theme && OFFICE_PRESETS.includes(theme.preset) ? theme.preset : 'default';
   for (const p of OFFICE_PRESETS) root.classList.toggle(`theme-${p}`, p === preset && p !== 'default');
@@ -83,4 +84,22 @@ function officeEmoteUrl(name, urls) {
 function applyOfficeFloor(el, theme) {
   const floor = theme && OFFICE_FLOORS.includes(theme.floor) ? theme.floor : 'plain';
   for (const f of OFFICE_FLOORS) el.classList.toggle(`floor-${f}`, f === floor);
+}
+
+// Pages without a live snapshot (settings, usage, machines) read the theme on load and whenever the
+// tab is shown again. The last theme seen on any page is kept in localStorage and applied first, so
+// such a page does not flash the default look before the reply arrives.
+const OFFICE_THEME_KEY = 'office.theme';
+function rememberOfficeTheme(theme) {
+  try { localStorage.setItem(OFFICE_THEME_KEY, JSON.stringify(theme || null)); } catch { /* storage off */ }
+}
+function followOfficeTheme() {
+  try { applyOfficeTheme(JSON.parse(localStorage.getItem(OFFICE_THEME_KEY) || 'null')); } catch { /* bad entry */ }
+  const token = document.querySelector('meta[name="office-token"]')?.content || '';
+  const load = () => fetch('/appearance/config', { cache: 'no-store', headers: { 'X-Office-Token': token } })
+    .then(r => (r.ok ? r.json() : null))
+    .then(j => { const th = j && j.config && j.config.theme; if (th) { applyOfficeTheme(th); rememberOfficeTheme(th); } })
+    .catch(() => { /* offline: keep the remembered look */ });
+  load();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 }

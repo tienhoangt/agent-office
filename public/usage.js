@@ -3,6 +3,7 @@
 // chart is built with createElementNS, never from an HTML or SVG string.
 'use strict';
 
+followOfficeTheme(); // the office theme (public/office-theme.js)
 applyI18n(); // static page text first
 
 const $ = id => document.getElementById(id);
