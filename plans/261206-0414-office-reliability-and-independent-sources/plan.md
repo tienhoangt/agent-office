@@ -40,12 +40,14 @@ Kiến trúc hiện tại (server Node không có dependency, hook, các module 
 | 3 | [Theo dõi agy chạy độc lập](./phase-03-agy-standalone-watcher.md) | Pending |
 | 4 | [Hộp thư chat qua hook cho phiên đang mở](./phase-04-chat-inbox-via-hooks.md) | Pending |
 | 5 | [Kết nối nguồn độc lập với skill](./phase-05-independent-source-connectors.md) | Pending |
+| 6 | [Hỗ trợ macOS và Linux](./phase-06-macos-linux-support.md) | Pending |
 
 Phụ thuộc giữa các phase:
 
 - Phase 1 làm trước, vì mất sự kiện do timeout cũng là một lý do khiến Gemini không được nhận ra. **[Red Team]** Phase 1 cũng tạo `test/`, script `npm test`, `lib/hook-manifest.js` và page token cho `/debug`, mà các phase sau dùng.
 - Phase 2 và 3 độc lập với nhau. **[Red Team]** Phase 3 cần phase 1 (dùng `/debug/perf` để kiểm chứng).
 - Phase 4 cần phase 1, vì hook trả lời chậm thì việc giao tin cũng chậm. **[Red Team]** Phase 4 dùng kiểm tra `provider === 'claude'` của phase 3 nếu phase 3 đã xong; nếu chưa thì phase 4 thêm kiểm tra đó cho `chatSession`.
+- Phase 6 (thêm 2026-12-06 theo yêu cầu chủ nhân) cần phase 3 và 4, vì nó tách các nhánh Windows mà hai phase đó tạo ra (theo dõi agy, kênh nhận tin, mở terminal).
 - Phase 5 độc lập, có thể làm song song với 2–4. File riêng của phase 5 là `lib/sources.js`, `public/sources.*` và file connector mới.
 
 **[Red Team]** Các phase 1, 2, 3, 4 cùng sửa `server.js`, các phase 1, 4 cùng sửa `hooks/send-event.cjs`, và phase 5 thêm một route vào `server.js`. Vì vậy các phase sửa `server.js` phải làm tuần tự, không chạy song song; phase 5 chỉ được làm song song nếu phần route callback được gộp vào sau cùng.
