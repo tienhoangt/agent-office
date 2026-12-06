@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Dữ liệu giao diện và phục vụ asset người dùng"
-status: todo
+status: done
 priority: P2
 effort: "1.5-2d"
 dependencies: []
@@ -111,3 +111,28 @@ Có một nguồn sự thật duy nhất cho giao diện (`data/appearance.json`
 
 - **[Red Team]** Rủi ro: quét và kiểm tra PNG của 50 bộ có thể tốn vài trăm ms. Giảm thiểu: chạy bất đồng bộ ngoài snapshot, và chỉ đọc lại file đổi `mtime`/`size`.
 - Rollback: bỏ module khỏi `modules`. Trang quay về `charOf` cũ, vì phase 2 giữ cách chọn theo hash làm phương án dự phòng khi snapshot không có `appearance`.
+
+## Kết quả khi làm (2026-12-06)
+
+**Đã làm**
+- `lib/appearance.js` (module `appearance`): `sanitizeAppearance` (chế độ thường bỏ từng mục sai, `{strict: true}` ném lỗi ở mục sai đầu tiên), `validatePng` (chữ ký, CRC từng chunk tự viết, IHDR 16-512, allow-list chunk, chặn `acTL/fcTL/fdAT`, chunk văn bản ≤ 4 KB, `IEND` cuối và không dữ liệu thừa, ≤ 512 KB), `poseMap`, khóa ghi `withWriteLock`, `renameRetry`, `saveConfig` (`.bak` → tmp → rename, `rev++`), đọc file hỏng thì đổi tên `.corrupt-<ts>`.
+- Danh mục: bộ gốc liệt kê một lần lúc nạp; bộ người dùng quét async bằng `fs.promises` mỗi 10 s (`unref`), cache kết quả PNG theo `path|mtimeMs|size`, bỏ file sửa trong 2 s (giữ bản cũ của bộ đó), bỏ thư mục chấm, symlink/junction và path thật ra ngoài `realpath(data/assets)`, quota 50 bộ / 20 MB theo tên tăng dần, URL `?v=<mtimeMs>-<size>`. Danh mục đổi thì `rev++` và `broadcast()`.
+- Route `/user-assets/<kind>/<pack>/<file>.png` qua `handleRaw`: chỉ file `valid` trong danh mục, `size`/`mtimeMs` phải khớp, kiểm tra lại realpath, `immutable`, không ETag. `gets`: `/appearance/packs`, `/appearance/config` (page token).
+- `snapshot()` chỉ `{rev, rooms, theme, assign}` từ bộ nhớ.
+- `server.js`: thêm module, `appearance.html` vào `TOKEN_PAGES`, `moduleLimits` từ `actionLimits` với trần `IMPORT_BODY_MAX` 32 MB.
+- `lib/session-key.js`: `sessionKey`, `parseSessionKey`, `isSessionKey`, `PROVIDERS` theo đúng đặc tả bước 6 phase 2 plan mở rộng tính năng (xem Quyết định).
+- README: một dòng về `data/appearance.json` và `data/assets/`.
+
+**Test**: `test/appearance.test.js` 15 test (gồm một server thật trên cổng test); `npm test` 92/92 qua.
+Đo `/debug/perf` với 50 bộ thả tay (chép bộ robot 50 lần trong lúc server chạy): p99 event loop 19.8 và 23.2 ms, so với 23.7 và 17.5 ms khi không có bộ nào (dao động của timer Windows, không tăng).
+
+**Quyết định**
+- `lib/session-key.js` chưa có (phase 2 plan mở rộng tính năng chưa làm), nên tạo luôn theo đặc tả của phase đó; phase đó chỉ cần dùng lại. `PROVIDERS` khai báo một lần ở đây và `lib/appearance.js` export lại.
+- `validatePng` và danh sách slot đồ đạc/emote viết ngay ở phase này (phase 3, 4 dùng lại), vì danh mục cần kiểm tra bộ thả tay.
+- Tên phòng mặc định là `null` (không phải chuỗi "Hội trường"/"P1"), giống `color: null`: client dùng tên mặc định đã dịch, nên trang tiếng Anh không bị đổi.
+- File có tên ngoài danh sách pose/slot (ví dụ `interact.png` của bộ gốc) chỉ bị đánh dấu `reason: 'name'` và không được phục vụ, không làm hỏng cả bộ; PNG hỏng thì cả bộ `valid: false` (`bad-file`).
+- `assign` trong snapshot là `{}` cho tới khi phase 2 thêm `resolveCharacter`.
+- `test/hook-auth.test.js`: chờ server thoát trước khi xóa thư mục tạm (một lần chạy bị `ENOTEMPTY` trên Windows).
+
+**Còn lại trên máy thật**: không.
+
