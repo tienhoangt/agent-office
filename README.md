@@ -1,29 +1,30 @@
 # AgentOffice
 
-Văn phòng 2D chạy trên trình duyệt, cho thấy các agent đang làm gì theo thời gian thực. Agent có thể là Claude Code, các subagent của nó, hay các lời gọi Gemini CLI / agy. Mỗi phiên là một nhân vật ngồi trong phòng. Bong bóng trên đầu cho biết agent đang làm gì (Suy nghĩ, Thực thi, Chỉnh sửa…). Bạn có thể nhắn thẳng vào phiên đang chạy, giao việc và theo dõi chi phí.
+A 2D office in the browser that shows what your coding agents are doing in real time: Claude Code, its subagents, and Gemini CLI / agy calls. Each session is a character sitting in a room. The bubble above its head says what it is doing (Thinking, Running, Editing…). You can message a running session directly, hand out tasks, and keep an eye on cost.
 
-Server là Node.js thuần, không có dependency nào. Claude Code gửi sự kiện tới server qua hook.
+The server is plain Node.js with no dependencies. Claude Code sends it events through hooks.
 
-## Tính năng
+## Features
 
-- **Sơ đồ phòng** gồm Hội trường, Phòng nghỉ, Phòng thông tin và 6 phòng P1–P6. Mỗi phiên Claude điều phối một phòng, subagent ngồi vào bàn của phòng đó. Bạn chuyển agent sang phòng khác được.
-- **Trạng thái trực tiếp:** đang dùng tool gì, chờ subagent, xong, gặp lỗi. Trang còn hiện ngữ cảnh đã dùng, token mỗi phút, chi phí trong ngày và khối 5 giờ (lấy từ `ccusage`).
-- **Chat với phiên đang mở:** tin nhắn từ trang đi thẳng vào phiên Claude đang chạy, qua kênh nhận tin của phiên hoặc hộp thư giao qua hook. Phiên đã đóng được mở lại bằng `claude --resume`. Trang có thể dừng mềm một phiên, đóng một phiên, hoặc mở phiên mới trong Windows Terminal.
-- **Gemini CLI và agy:**
-  - Khi Claude gọi `gemini`/`agy` qua Bash hoặc PowerShell, lời gọi hiện thành một robot.
-  - Phiên agy bạn tự mở trong terminal riêng cũng hiện lên, nhưng chỉ để theo dõi.
-- **Bảng công việc** (`/tasks.html`): giao việc cho agent và theo dõi trạng thái từng việc.
-- **Kết nối nguồn** (`/sources.html`): lấy việc từ Jira, Google Chat và GitLab.
-- **Nhãn theo ngôn ngữ:** chọn Tiếng Việt, English hoặc Kiếm hiệp bằng nút trên thanh trên cùng. Xem [docs/labels-i18n.md](docs/labels-i18n.md).
+- **Office map** with a Hall, a Lounge, an Info room and six rooms P1–P6. Each Claude session coordinates a room and its subagents sit at that room's desks. Agents can be moved to another room.
+- **Live status:** which tool an agent is using, whether it is waiting for subagents, done, or failed. The page also shows context used, tokens per minute, today's cost and the 5-hour block (from `ccusage`).
+- **Chat with open sessions:** a message from the page goes straight into the running Claude session, through the session's messaging channel or a hook-delivered inbox. A closed session is reopened with `claude --resume`. From the page you can also soft-stop a session, close it, or open a new one in Windows Terminal.
+- **Leaves when the terminal closes:** the server checks each session's `claude` process, so an agent leaves the map a few seconds after its terminal is closed.
+- **Gemini CLI and agy:**
+  - When Claude calls `gemini` or `agy` from Bash or PowerShell, the call shows up as a robot.
+  - An agy session you open in its own terminal shows up too, read-only.
+- **Task board** (`/tasks.html`): give tasks to agents and follow their status.
+- **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab.
+- **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen with the button in the top bar. See [docs/labels-i18n.md](docs/labels-i18n.md).
 
-## Yêu cầu
+## Requirements
 
-- Node.js 18 trở lên.
-- Windows 10/11 để dùng đầy đủ: mở terminal, tìm PID, theo dõi agy. Phần bản đồ và hook chạy được ở nơi khác.
-- Claude Code. Muốn chat qua kênh nhận tin trên Windows thì cần v2.1.234 trở lên.
-- Không bắt buộc: `ccusage` cài global để tính chi phí. Thiếu nó thì office dùng `npx`, chậm hơn và trang sẽ hiện cảnh báo. Có thể cài thêm `gemini` hoặc `agy`.
+- Node.js 18 or newer.
+- Windows 10/11 for everything: opening terminals, finding process ids, watching agy. The map and hooks work elsewhere.
+- Claude Code. Chat through the session messaging channel on Windows needs v2.1.234 or newer.
+- Optional: a global `ccusage` install for cost. Without it the office falls back to `npx`, which is slower and shows a warning. Optionally `gemini` and `agy`.
 
-## Cài đặt
+## Setup
 
 ```
 git clone https://github.com/tienhoangt/agent-office.git
@@ -31,65 +32,66 @@ cd agent-office
 npm start
 ```
 
-Lần chạy đầu, server tạo các token trong `~/.claude/` (`.office-hook-token`, `.office-page-token`) rồi mở ở `http://127.0.0.1:4317`.
+On first start the server creates its tokens in `~/.claude/` (`.office-hook-token`, `.office-page-token`) and serves the office at `http://127.0.0.1:4317`.
 
-Sau đó cài hook cho Claude Code. Lệnh sau in ra khối `"hooks"`, rồi gộp khối đó vào `~/.claude/settings.json`:
+Then install the Claude Code hooks. This prints a `"hooks"` block to merge into `~/.claude/settings.json`:
 
 ```
 node lib/hook-manifest.js
 ```
 
-Chi tiết, kể cả việc cập nhật phiên bản, nằm ở [docs/hooks-setup.md](docs/hooks-setup.md). Hook và server phải cùng phiên bản: **sau mỗi lần cập nhật repo, khởi động lại server**.
+Details, including upgrades, are in [docs/hooks-setup.md](docs/hooks-setup.md). The hook and the server must be the same version: **restart the server after every update of the repo.**
 
-## Lệnh
+## Commands
 
-| Lệnh | Việc |
+| Command | What it does |
 |---|---|
-| `npm start` | Chạy server (cổng 4317, chỉ nghe ở 127.0.0.1) |
-| `npm test` | Chạy toàn bộ test (`node --test`). Test server dùng cổng 4394 |
-| `npm run demo` | Gửi sự kiện giả để xem bản đồ hoạt động |
-| `node lib/hook-manifest.js` | In khối cấu hình hook cho Claude Code |
+| `npm start` | Run the server (port 4317, listens on 127.0.0.1 only) |
+| `npm test` | Run all tests (`node --test`). Server tests use port 4394, or `OFFICE_TEST_PORT` |
+| `npm run demo` | Send simulated events to see the map move |
+| `node lib/hook-manifest.js` | Print the hook configuration for Claude Code |
 
-## Biến môi trường
+## Environment variables
 
-| Biến | Ý nghĩa |
+| Variable | Meaning |
 |---|---|
-| `PORT` | Cổng server (mặc định 4317) |
-| `CLAUDE_OFFICE_DATA_DIR` | Thư mục dữ liệu (mặc định `data/`) |
-| `CLAUDE_OFFICE_PROJECTS_DIR` | Thư mục transcript của Claude Code (mặc định `~/.claude/projects`) |
-| `CLAUDE_OFFICE_ROOTS` | Các thư mục gốc được phép mở phiên, phân cách bằng `;` |
-| `CLAUDE_OFFICE_CLAUDE_EXE` | Đường dẫn tới `claude.exe` hoặc `claude.cmd` |
-| `CLAUDE_OFFICE_INBOX=0` | Tắt hộp thư giao tin qua hook |
-| `CLAUDE_OFFICE_SOCKET=0` | Tắt đường kênh nhận tin của phiên |
-| `CLAUDE_OFFICE_AGY_HOME` | Thư mục dữ liệu của agy. Đặt `off` để tắt việc theo dõi agy |
-| `CLAUDE_OFFICE_TZ` | Múi giờ dùng cho lịch quét nguồn |
-| `CLAUDE_OFFICE_STALE_MS` | Phiên Claude chưa biết PID rời văn phòng sau chừng này mili giây im lặng (mặc định 30 phút) |
-| `CLAUDE_OFFICE_LIVENESS_MS` | Chu kỳ kiểm tra tiến trình claude còn sống (mặc định 5000 ms) |
+| `PORT` | Server port (default 4317) |
+| `CLAUDE_OFFICE_DATA_DIR` | Data folder (default `data/`) |
+| `CLAUDE_OFFICE_PROJECTS_DIR` | Claude Code transcript folder (default `~/.claude/projects`) |
+| `CLAUDE_OFFICE_ROOTS` | Folders sessions may run in, separated by `;` |
+| `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` |
+| `CLAUDE_OFFICE_INBOX=0` | Turn off the hook-delivered inbox |
+| `CLAUDE_OFFICE_SOCKET=0` | Turn off delivery through the session messaging channel |
+| `CLAUDE_OFFICE_AGY_HOME` | agy data folder; `off` turns agy watching off |
+| `CLAUDE_OFFICE_TZ` | Time zone for source polling schedules |
+| `CLAUDE_OFFICE_STALE_MS` | A Claude session with no known process id leaves after this much silence (default 30 min) |
+| `CLAUDE_OFFICE_LIVENESS_MS` | How often the `claude` processes are checked (default 5000 ms) |
+| `OFFICE_TEST_PORT` | Port for the server tests (default 4394) |
 
-## Cấu trúc
+## Layout
 
 ```
-server.js            HTTP server, trạng thái agent, SSE /events, API trang
-hooks/send-event.cjs Hook của Claude Code (ký HMAC, không gửi token)
-lib/                 Phần tách riêng để test được: quét transcript, parser gemini/agy,
-                     theo dõi agy, hộp thư phiên, ký hook, mở terminal, nguồn, việc
-public/              Trang bản đồ, bảng việc, kết nối nguồn; i18n.js và locales/
-test/                Test node:test (một số test chạy server thật ở cổng 4394)
-docs/                Hướng dẫn cài hook và nhãn đa ngôn ngữ
-plans/               Kế hoạch phát triển và báo cáo
+server.js            HTTP server, agent state, SSE /events, page API
+hooks/send-event.cjs Claude Code hook (HMAC-signed, never sends its token)
+lib/                 Testable parts: transcript scanning, gemini/agy parser, agy watcher,
+                     session inbox, hook signing, terminal launch, liveness, sources, tasks
+public/              Map, task board and sources pages; i18n.js and locales/
+test/                node:test tests (some run a real server on the test port)
+docs/                Hook setup and label localization
+plans/               Development plans and reports (written in Vietnamese)
 ```
 
-## Dữ liệu và bảo mật
+## Data and security
 
-- Server chỉ nghe ở `127.0.0.1`. Các API của trang cần page token, server chèn token này vào trang khi phục vụ.
-- Hook không bao giờ gửi token. Mỗi request mang chữ ký HMAC, và server ký lại câu trả lời.
-- `data/` chứa việc, cấu hình nguồn và trạng thái theo dõi của từng máy, nên không nằm trong git.
-- Trang không bao giờ nhận nội dung prompt của phiên agy. `/debug` che các giá trị giống secret.
+- The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
+- The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
+- `data/` holds tasks, source settings and watcher state for one machine and is not in git.
+- The page never receives the prompts of agy sessions. `/debug` masks values that look like secrets.
 
-## Kế hoạch
+## Plans
 
-Các kế hoạch đang làm nằm trong `plans/`:
+Work in progress lives in `plans/`:
 
-- `261206-0414-office-reliability-and-independent-sources`: hiệu năng, nhận diện gemini/agy, chat tới phiên, nguồn độc lập.
-- `261206-0428-office-appearance-customization`: tùy biến nhân vật, giao diện phòng, nhập/xuất.
-- `261206-0436-office-feature-expansion`: thông báo, lịch sử, chi phí, tìm kiếm, nhiều máy, liên kết việc, cài đặt lần đầu.
+- `261206-0414-office-reliability-and-independent-sources`: performance, gemini/agy detection, chat to sessions, independent sources.
+- `261206-0428-office-appearance-customization`: character packs, room themes, export/import.
+- `261206-0436-office-feature-expansion`: notifications, history, cost analytics, search, multiple machines, linking tasks, first-run setup.
