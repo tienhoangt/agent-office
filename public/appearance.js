@@ -3,7 +3,8 @@
 // and the two pools unassigned agents are hashed into. "Văn phòng" tab: theme preset, colour
 // overrides, floor pattern, the furniture and emote packs (each chosen whole; a slot a pack lacks
 // keeps the built-in picture) and a small preview room. "Phòng ban" tab: name and colour of the hall
-// and the six departments. Type names come from hooks, set, pack and character names from folder
+// and the six departments. "Sao lưu" tab: export the whole look as one .json file, and import one
+// (checked and previewed first, then merged). Type names come from hooks, set, pack and character names from folder
 // names and manifest.json files, room names from the user, so every such string is set through
 // textContent or createElement only.
 'use strict';
@@ -403,7 +404,7 @@ $('ap-reset').addEventListener('click', () => {
 });
 
 // ---------- tabs ----------
-const TABS = ['characters', 'office', 'rooms'];
+const TABS = ['characters', 'office', 'rooms', 'backup'];
 function showTab(name) {
   for (const b of document.querySelectorAll('.ap-tabs [data-tab]')) {
     const on = b.dataset.tab === name;
@@ -727,6 +728,162 @@ $('ap-rooms-reset').addEventListener('click', () => {
   if (!confirm(t('AgentOffice.Appearance.Rooms.ResetConfirm'))) return;
   saveRooms(Object.fromEntries(OFFICE_ROOM_KEYS.map(key => [key, { name: null, color: null }])));
 });
+
+// ---------- "Sao lưu" tab ----------
+// Export: the bundle comes back as JSON with the page token in a header (never in a URL), and is
+// saved through a Blob. Import: the file is read once and sent once; the server checks it whole and
+// holds it under an importId while the owner chooses, then merges it.
+const KIND_KEYS = { characters: 'AgentOffice.Appearance.Backup.Kind.Characters', furniture: 'AgentOffice.Appearance.Backup.Kind.Furniture',
+  emotes: 'AgentOffice.Appearance.Backup.Kind.Emotes' };
+const PNG_REASON_KEYS = { empty: 'Empty', 'too-large': 'TooLarge', 'not-png': 'NotPng', truncated: 'Truncated', 'bad-chunk': 'BadChunk',
+  'bad-crc': 'BadCrc', animated: 'Animated', dimensions: 'Dimensions', text: 'Text', 'trailing-data': 'TrailingData', 'no-image': 'NoImage' };
+const SKIP_KEYS = { changed: 'AgentOffice.Appearance.Backup.Reason.Changed', manifest: 'AgentOffice.Appearance.Backup.Reason.Manifest' };
+const skipReason = r => (REASON[r] ? t(REASON[r]) : PNG_REASON_KEYS[r] ? t(`AgentOffice.Appearance.Png.${PNG_REASON_KEYS[r]}`)
+  : SKIP_KEYS[r] ? t(SKIP_KEYS[r]) : String(r || '?'));
+const kindText = k => (KIND_KEYS[k] ? t(KIND_KEYS[k]) : String(k));
+const sizeText = bytes => `${Math.max(1, Math.round(bytes / 1024))} KB`;
+const BIG_FILE = 10 * 1024 * 1024;
+let imported = null; // the answer of the last import check: { importId, packs, ... }
+
+async function exportLook() {
+  if (busy) return;
+  busy = true;
+  $('ap-ex-run').disabled = true;
+  $('ap-ex-note').textContent = t('AgentOffice.Appearance.Backup.Export.Working');
+  $('ap-ex-skipped').hidden = true;
+  try {
+    const r = await fetch(`/appearance/export?sessions=${$('ap-ex-sessions').checked ? 1 : 0}`, { cache: 'no-store', headers: { 'X-Office-Token': pageToken() } });
+    const text = await r.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { /* shown as the status text below */ }
+    if (!r.ok) throw new Error(errText(data) || r.statusText);
+    const d = new Date();
+    const name = `office-appearance-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = el('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const sets = new Set(assets.map(x => `${x.kind}/${x.pack}`));
+    $('ap-ex-note').textContent = t('AgentOffice.Appearance.Backup.Export.Done', { file: name, sets: sets.size, files: assets.length });
+    const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+    if (skipped.length) {
+      const head = el('li', 'warn', t('AgentOffice.Appearance.Backup.Export.Skipped', { n: skipped.length }));
+      $('ap-ex-skipped').replaceChildren(head, ...skipped.slice(0, 50).map(s =>
+        el('li', 'mono', `${s.kind}/${s.pack}${s.file ? `/${s.file}` : ''}: ${skipReason(s.reason)}`)));
+      $('ap-ex-skipped').hidden = false;
+    }
+  } catch (e) {
+    $('ap-ex-note').textContent = t('AgentOffice.Appearance.Failed', { error: e.message });
+  } finally {
+    busy = false;
+    $('ap-ex-run').disabled = false;
+  }
+}
+
+const readText = file => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result));
+  r.onerror = () => reject(r.error || new Error(file.name));
+  r.readAsText(file);
+});
+const setImNote = text => { $('ap-im-note').textContent = text; };
+
+// Drops the checked bundle the server holds for this page (a new file picked, or "Hủy").
+async function cancelImport() {
+  const held = imported;
+  imported = null;
+  $('ap-im-preview').hidden = true;
+  if (held) { try { await postJson('/appearance/import/cancel', { importId: held.importId }); } catch { /* it expires on its own */ } }
+}
+
+async function checkImport(file) {
+  if (busy) return;
+  await cancelImport();
+  busy = true;
+  $('ap-im-pick').disabled = true;
+  const big = file.size > BIG_FILE ? `${t('AgentOffice.Appearance.Backup.Import.Big', { mb: Math.round(file.size / (1024 * 1024)) })} ` : '';
+  try {
+    setImNote(big + t('AgentOffice.Appearance.Backup.Import.Reading'));
+    const text = await readText(file);
+    setImNote(big + t('AgentOffice.Appearance.Backup.Import.Checking'));
+    // The file goes as it is inside {"bundle": ...}: no parse and re-serialise of a large file here.
+    const r = await fetch('/appearance/import/check', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Office-Token': pageToken() },
+      body: `{"bundle":${text}}` });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(r.status === 413 ? t('AgentOffice.Appearance.Backup.Import.TooLarge') : errText(data) || r.statusText);
+    imported = data;
+    setImNote('');
+    renderImport();
+  } catch (e) {
+    setImNote(t('AgentOffice.Appearance.Failed', { error: e.message }));
+  } finally {
+    busy = false;
+    $('ap-im-pick').disabled = false;
+  }
+}
+
+function renderImport() {
+  const d = imported;
+  const packs = Array.isArray(d.packs) ? d.packs : [];
+  $('ap-im-summary').textContent = t('AgentOffice.Appearance.Backup.Import.Summary', { n: packs.length, new: d.newCount, conflict: d.conflictCount });
+  $('ap-im-packs').replaceChildren(...packs.map(p => {
+    const tr = el('tr');
+    const name = el('td');
+    name.append(el('span', 'mono', `${p.pack}`), el('span', 'muted small', ` · ${kindText(p.kind)}`));
+    if (typeof p.name === 'string' && p.name) name.append(el('div', 'muted small', p.name));
+    if (typeof p.license === 'string' && p.license) name.append(el('div', 'muted small', t('AgentOffice.Appearance.Set.License', { license: p.license })));
+    const files = el('td', 'mono small', `${p.files} · ${sizeText(p.bytes)}`);
+    const status = el('td', p.conflict ? 'warn' : '', t(p.conflict ? 'AgentOffice.Appearance.Backup.Import.Conflict' : 'AgentOffice.Appearance.Backup.Import.New'));
+    tr.append(name, files, status);
+    return tr;
+  }));
+  const notes = [];
+  const changes = Array.isArray(d.configChanges) ? d.configChanges : [];
+  notes.push(el('li', '', changes.length ? t('AgentOffice.Appearance.Backup.Import.Config', { list: changes })
+    : t('AgentOffice.Appearance.Backup.Import.ConfigSame')));
+  if (d.hasSessions) notes.push(el('li', '', t('AgentOffice.Appearance.Backup.Import.Sessions')));
+  for (const w of Array.isArray(d.warnings) ? d.warnings : []) {
+    notes.push(el('li', 'warn', t('AgentOffice.Appearance.Backup.Import.Warning', { pack: String(w.pack), kind: kindText(w.kind) })));
+  }
+  if (d.quota && !d.quota.keep) notes.push(el('li', 'warn', t('AgentOffice.Appearance.Backup.Import.QuotaKeep')));
+  if (d.quota && !d.quota.overwrite) notes.push(el('li', 'warn', t('AgentOffice.Appearance.Backup.Import.QuotaOverwrite')));
+  $('ap-im-notes').replaceChildren(...notes);
+  $('ap-im-preview').hidden = false;
+}
+
+async function commitImport() {
+  if (busy || !imported) return;
+  const onConflict = document.querySelector('input[name="ap-im-conflict"]:checked')?.value || 'keep';
+  const scope = $('ap-im-assets-only').checked ? 'assets' : 'all';
+  busy = true;
+  $('ap-im-commit').disabled = true;
+  setImNote(t('AgentOffice.Appearance.Backup.Import.Committing'));
+  try {
+    const r = await postJson('/appearance/import/commit', { importId: imported.importId, onConflict, scope });
+    imported = null;
+    $('ap-im-preview').hidden = true;
+    $('ap-im-assets-only').checked = false;
+    setImNote([t('AgentOffice.Appearance.Backup.Import.Done', { imported: r.imported, overwritten: r.overwritten, kept: r.kept }),
+      ...(r.config ? [t('AgentOffice.Appearance.Backup.Import.DoneConfig')] : [])].join(' '));
+  } catch (e) {
+    setImNote(t('AgentOffice.Appearance.Failed', { error: e.message }));
+  } finally {
+    busy = false;
+    $('ap-im-commit').disabled = false;
+    await load();
+  }
+}
+
+$('ap-ex-run').addEventListener('click', exportLook);
+$('ap-im-pick').addEventListener('click', () => $('ap-im-file').click());
+$('ap-im-file').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) checkImport(f); });
+$('ap-im-commit').addEventListener('click', commitImport);
+$('ap-im-cancel').addEventListener('click', () => { cancelImport(); setImNote(''); });
 
 // Live: a new appearance rev (here or in another tab) reloads; new subagent types join the table.
 function connect() {

@@ -35,6 +35,7 @@
       <button class="active" type="button" role="tab" aria-selected="true" data-tab="characters" data-i18n="AgentOffice.Appearance.Tab.Characters">Nhân vật</button>
       <button type="button" role="tab" aria-selected="false" data-tab="office" data-i18n="AgentOffice.Appearance.Tab.Office">Văn phòng</button>
       <button type="button" role="tab" aria-selected="false" data-tab="rooms" data-i18n="AgentOffice.Appearance.Tab.Rooms">Phòng ban</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="backup" data-i18n="AgentOffice.Appearance.Tab.Backup">Sao lưu</button>
     </nav>
     <div class="muted small" id="ap-note" aria-live="polite" data-i18n="AgentOffice.Appearance.Loading">Đang tải…</div>
 
@@ -71,6 +72,46 @@
         <div class="ap-up-row">
           <button class="btn primary" id="ap-rooms-save" type="button" data-i18n="AgentOffice.Appearance.Rooms.Save">Lưu tên và màu</button>
           <button class="btn danger" id="ap-rooms-reset" type="button" data-i18n="AgentOffice.Appearance.Reset">Đặt lại mặc định</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="ap-tab" id="tab-backup" role="tabpanel" hidden>
+      <div class="card ap-card">
+        <div class="section-head"><span data-i18n="AgentOffice.Appearance.Backup.Export.Title">Xuất giao diện</span></div>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Backup.Export.Note">Tải về một file .json chứa cấu hình và các bộ nhân vật, đồ đạc, emote của bạn. Bộ gốc không cần mang theo: máy nào cũng có.</p>
+        <label class="ap-check"><input id="ap-ex-sessions" type="checkbox"> <span data-i18n="AgentOffice.Appearance.Backup.Export.Sessions">Giữ gán nhân vật theo phiên (chỉ có nghĩa trên chính máy này)</span></label>
+        <div class="ap-up-row">
+          <button class="btn primary" id="ap-ex-run" type="button" data-i18n="AgentOffice.Appearance.Backup.Export.Button">Xuất file</button>
+          <span class="muted small" id="ap-ex-note" aria-live="polite"></span>
+        </div>
+        <ul class="muted small ap-list" id="ap-ex-skipped" hidden></ul>
+      </div>
+      <div class="card ap-card">
+        <div class="section-head"><span data-i18n="AgentOffice.Appearance.Backup.Import.Title">Nhập giao diện</span></div>
+        <p class="muted small" data-i18n="AgentOffice.Appearance.Backup.Import.Note">Chọn một file đã xuất từ AgentOffice. Nhập là gộp: bộ trên máy này mà gói không có luôn được giữ nguyên.</p>
+        <div class="ap-up-row">
+          <button class="btn" id="ap-im-pick" type="button" data-i18n="AgentOffice.Appearance.Backup.Import.Pick">Chọn file .json</button>
+          <input id="ap-im-file" type="file" accept=".json,application/json" hidden>
+          <span class="muted small" id="ap-im-note" aria-live="polite"></span>
+        </div>
+        <div class="ap-im-preview" id="ap-im-preview" hidden>
+          <p class="small" id="ap-im-summary"></p>
+          <table class="ap-table">
+            <thead><tr><th data-i18n="AgentOffice.Appearance.Backup.Import.Col.Pack">Bộ</th><th data-i18n="AgentOffice.Appearance.Backup.Import.Col.Files">File</th><th data-i18n="AgentOffice.Appearance.Backup.Import.Col.Status">Trạng thái</th></tr></thead>
+            <tbody id="ap-im-packs"></tbody>
+          </table>
+          <ul class="small ap-list" id="ap-im-notes"></ul>
+          <fieldset class="ap-im-choice">
+            <legend class="small" data-i18n="AgentOffice.Appearance.Backup.Import.OnConflict">Bộ trùng tên</legend>
+            <label class="ap-check"><input type="radio" name="ap-im-conflict" value="keep" checked> <span data-i18n="AgentOffice.Appearance.Backup.Import.Keep">Giữ bản hiện có</span></label>
+            <label class="ap-check"><input type="radio" name="ap-im-conflict" value="overwrite"> <span data-i18n="AgentOffice.Appearance.Backup.Import.Overwrite">Ghi đè (bản cũ được cất vào data/assets/.bak)</span></label>
+          </fieldset>
+          <label class="ap-check"><input id="ap-im-assets-only" type="checkbox"> <span data-i18n="AgentOffice.Appearance.Backup.Import.AssetsOnly">Chỉ nhập asset, giữ cấu hình máy này</span></label>
+          <div class="ap-up-row">
+            <button class="btn primary" id="ap-im-commit" type="button" data-i18n="AgentOffice.Appearance.Backup.Import.Commit">Nhập</button>
+            <button class="btn" id="ap-im-cancel" type="button" data-i18n="AgentOffice.Appearance.Backup.Import.Cancel">Hủy</button>
+          </div>
         </div>
       </div>
     </section>
