@@ -146,6 +146,13 @@ const ownerOf = (agents, k) => agents.find(c => c.kind === 'claude' && c.dept ==
 // A coordinator of another CLI (agy opened in its own terminal): watched only. Chat, resume, stop
 // and kill drive a claude process, so they are hidden here (the server refuses them too).
 const isOtherCli = a => !!a && a.kind === 'claude' && !!a.provider && a.provider !== 'claude';
+// An agent of a Claude session on another machine: watched, chatted with through its hooks and
+// soft-stopped; kill and reopen are hidden (the server refuses them too). Its name, folder and machine
+// name come from elsewhere: they only ever go into textContent or a title.
+const isRemote = a => !!a && (a.machine || 'local') !== 'local';
+const isRemoteKey = key => /^claude@/.test(key || '');
+const machineName = id => { const m = ((state && state.machines) || []).find(x => x.id === id); return m ? m.name : id; };
+const machineText = a => (isRemote(a) ? t('AgentOffice.Machines.Label', { name: machineName(a.machine) }) : '');
 // Room of the coordinator a subagent (or gemini/agy call) works for, or null. A subagent sent to
 // the hall (no free desk, or the session has no room) still belongs to its coordinator's room.
 function homeDept(a, agents) {
@@ -587,6 +594,7 @@ setInterval(() => {
 let state = { agents: [], log: [], tokensPerMinute: 0, contextWindow: 200000 };
 let selectedId = null;
 let filterKey = 'all';
+let machineFilter = 'all'; // 'all', 'local' or a machine id
 let activeTab = 'detail';
 let focusRoom = null; // room chosen in the sidebar, shown in the "Phòng" tab
 let sched = schedInfo(); // information room data, refreshed on every render
@@ -596,7 +604,8 @@ let logFilter = 'all';   // Log tab filter: all | shell | thinking
 let chat = null;         // open chat: { sessionKey, sessionId, left, replyT, hadNew, messages, sent, loading, error, note }
 
 // The "attention" filter (sidebar) shows every flagged agent; the others match one state chip.
-const matchesFilter = (a, st) => filterKey === 'all' || (filterKey === 'attention' ? !!a.attention : st.key === filterKey);
+const matchesFilter = (a, st) => (machineFilter === 'all' || (a.machine || 'local') === machineFilter)
+  && (filterKey === 'all' || (filterKey === 'attention' ? !!a.attention : st.key === filterKey));
 
 function select(id) {
   selectedId = id;
@@ -686,7 +695,7 @@ function renderMap(agents, lounge, states) {
     p.el.querySelector('.name').textContent = home === null ? shortName(a) : `P${home + 1}·${shortName(a)}`;
     p.pillText.textContent = st.short;
     p.pill.hidden = !st.short && !st.emote;
-    p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''} — ${st.label}`;
+    p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''}${isRemote(a) ? ` · ${machineText(a)}` : ''} — ${st.label}`;
     const wf = wfActive(a)[0];
     const bar = p.el.querySelector('.wfbar');
     bar.hidden = !wf;
@@ -783,6 +792,23 @@ function renderHeader(agents, states) {
     b.addEventListener('click', () => { filterKey = c.key; renderAll(); });
     return b;
   }));
+  renderMachineFilter(agents);
+}
+
+// Shown once a session of another machine is in the office (or a machine is picked).
+function renderMachineFilter(agents) {
+  const sel = $('machine-filter');
+  const ids = [...new Set(agents.map(a => a.machine || 'local'))].sort((x, y) => (x === 'local' ? -1 : y === 'local' ? 1 : x.localeCompare(y)));
+  if (machineFilter !== 'all' && !ids.includes(machineFilter)) machineFilter = 'all';
+  sel.hidden = !ids.some(id => id !== 'local');
+  const options = [['all', t('AgentOffice.Machines.FilterAll')],
+    ...ids.map(id => [id, id === 'local' ? t('AgentOffice.Machines.Local') : machineName(id)])];
+  const sig = JSON.stringify(options);
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.replaceChildren(...options.map(([value, label]) => Object.assign(document.createElement('option'), { value, textContent: label })));
+  }
+  sel.value = machineFilter;
 }
 
 const roomCount = (agents, lounge, key) => agents.filter(a => a.room === key && !lounge.has(a.id)).length;
@@ -865,7 +891,8 @@ function renderSidebar(agents, lounge, states) {
     const shown = all.filter(match);
     if (!match(a) && !shown.length) continue;
     const where = roomShort(a, lounge.has(a.id));
-    const sub = all.length ? t('AgentOffice.Sidebar.CoordSub', { where, n: all.length }) : `${states.get(a.id).label} · ${where}`;
+    const on = isRemote(a) ? ` · ${machineText(a)}` : '';
+    const sub = (all.length ? t('AgentOffice.Sidebar.CoordSub', { where, n: all.length }) : `${states.get(a.id).label} · ${where}`) + on;
     groups.push({
       card: card(a, sub + cost(a), !match(a)),
       children: shown.map(s => card(s, `${states.get(s.id).label} · ${roomShort(s, lounge.has(s.id))}`)),
@@ -1034,7 +1061,8 @@ function renderDetail(agents, lounge, states) {
   const st = states.get(a.id);
   $('d-avatar').src = spriteUrl(charOf(a), 'idle');
   $('d-name').textContent = a.name;
-  $('d-model').textContent = isOtherCli(a) ? `${a.provider}${a.model ? ` · ${a.model}` : ''}` : a.model || '';
+  $('d-model').textContent = (isOtherCli(a) ? `${a.provider}${a.model ? ` · ${a.model}` : ''}` : a.model || '')
+    + (isRemote(a) ? `${a.model || isOtherCli(a) ? ' · ' : ''}${machineText(a)}` : '');
   $('d-state').textContent = st.label;
   $('d-state').className = `state-chip ${st.tone}`;
   $('d-room').textContent = roomLabel(a, agents, lounge.has(a.id));
@@ -1162,9 +1190,10 @@ function renderDetail(agents, lounge, states) {
   $('stop-btn').textContent = t(mover && mover.stopping ? 'AgentOffice.Actions.Stopping' : 'AgentOffice.Actions.Stop');
   $('kill-btn').disabled = !mover || !mover.pid;
   $('stop-btn').hidden = isOtherCli(mover);
-  $('kill-btn').hidden = isOtherCli(mover);
+  $('kill-btn').hidden = isOtherCli(mover) || isRemote(mover);
   $('action-note').textContent = !mover ? ''
     : isOtherCli(mover) ? t('AgentOffice.Actions.OtherCli', { provider: mover.provider })
+    : isRemote(mover) ? (mover.stopping ? t('AgentOffice.Actions.StopSent') : t('AgentOffice.Actions.RemoteMachine', { machine: machineName(mover.machine) }))
     : mover.stopping ? t('AgentOffice.Actions.StopSent')
     : mover.pid ? t('AgentOffice.Actions.SessionPid', { name: mover.name, pid: mover.pid })
     : t('AgentOffice.Actions.PidUnknown');
@@ -1197,7 +1226,7 @@ $('stop-btn').addEventListener('click', async () => {
 });
 $('kill-btn').addEventListener('click', async () => {
   const c = selectedCoordinator();
-  if (!c || isOtherCli(c) || !confirm(t('AgentOffice.Actions.KillConfirm', { name: c.name, pid: c.pid }))) return;
+  if (!c || isOtherCli(c) || isRemote(c) || !confirm(t('AgentOffice.Actions.KillConfirm', { name: c.name, pid: c.pid }))) return;
   $('kill-btn').disabled = true;
   $('kill-btn').textContent = t('AgentOffice.Actions.Killing'); // can take ~10 s on a busy machine
   try { await postJson('/session/kill', { id: c.id }); }
@@ -1232,7 +1261,7 @@ async function loadLeftPage(page) {
     $('new-note').textContent = t('AgentOffice.NewSession.LeftLoadFailed', { error: err.message });
   }
   leftPage = r.page;
-  const live = r.page === 0 ? (state.agents || []).filter(a => a.kind === 'claude' && !isOtherCli(a) && a.sessionId && a.cwd)
+  const live = r.page === 0 ? (state.agents || []).filter(a => a.kind === 'claude' && !isOtherCli(a) && !isRemote(a) && a.sessionId && a.cwd)
     .map(a => ({ sessionKey: a.sessionKey, sessionId: a.sessionId, name: a.name, cwd: a.cwd, live: true, canReopen: true })) : [];
   const items = [...(Array.isArray(r.items) ? r.items : []), ...live];
   leftItems = new Map(items.map(x => [x.sessionKey, x]));
@@ -1699,7 +1728,7 @@ function renderChatMessages() {
       : m.pending ? t('AgentOffice.Chat.PendingOpen') : '';
     meta.textContent = `${m.role === 'user' ? t('AgentOffice.Chat.You') : name}${m.t ? ` · ${hhmm(m.t)}` : ''}${status}`;
     wrap.append(body, meta);
-    if (m.inbox && m.inbox.status === 'resume') {
+    if (m.inbox && m.inbox.status === 'resume' && !isRemoteKey(chat.sessionKey)) {
       const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn link-btn', textContent: t('AgentOffice.Chat.Reopen') });
       b.title = t('AgentOffice.Chat.ReopenTitle');
       b.addEventListener('click', () => reopenWith(m.inbox.id));
@@ -1868,6 +1897,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click
   if (activeTab === 'log') $('d-log').scrollTop = $('d-log').scrollHeight; // newest line in view
 }));
 $('attn-filter').addEventListener('click', () => { filterKey = filterKey === 'attention' ? 'all' : 'attention'; renderAll(); });
+$('machine-filter').addEventListener('change', e => { machineFilter = e.target.value; e.target.blur(); renderAll(); });
 $('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });
 $('toggle-right').addEventListener('click', () => { $('layout').classList.toggle('no-right'); fit(); });
 
