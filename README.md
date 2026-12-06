@@ -22,7 +22,8 @@ The server is plain Node.js with no dependencies. Claude Code sends it events th
 - **Task board** (`/tasks.html`): give tasks to agents and follow their status.
 - **Sources** (`/sources.html`): pull work in from Jira, Google Chat and GitLab. The office keeps its own credentials and signs in to Google itself; no Claude skill is needed. See [docs/sources-setup.md](docs/sources-setup.md).
 - **Characters** (`/appearance.html`): choose the character set in use (a set is a whole cast; the shipped characters are the set "default"), then, within it, the character of each subagent type and each provider, and which characters unassigned agents are drawn from. The 🎭 button in an agent's detail panel changes the character of that session, that subagent type, or every Gemini/agy/Codex call. Agents already on the map change at once, in every open tab, and the choice is kept in `data/appearance.json`.
-- **Settings** (`/settings.html`): the first-run setup wizard, the label language, browser notifications, and a link to the appearance page.
+- **Settings** (`/settings.html`): the first-run setup wizard, the label language, browser notifications, and links to the appearance and machines pages.
+- **Other machines** (`/machines.html`): Claude sessions on other machines show up on the same map with a machine label and a machine filter, reached through an SSH tunnel or Tailscale. Each machine has its own key; from the office you can watch them, chat with them (through their hooks) and soft-stop them, but never kill or reopen them. See [docs/multi-machine.md](docs/multi-machine.md).
 - **Label languages:** Vietnamese, English, or a playful wuxia ("Kiếm hiệp") voice, chosen in the Language section of Settings (or with `?lang=en`). See [docs/labels-i18n.md](docs/labels-i18n.md).
 
 | Task board | Sources |
@@ -100,7 +101,8 @@ An environment variable wins over `data/office-config.json`, which wins over the
 | `CLAUDE_OFFICE_CLAUDE_EXE` | Path to `claude.exe` or to the npm `claude.cmd` (or `claudeExe` in the config, `claude.exe` only); macOS/Linux: path to `claude` |
 | `CLAUDE_OFFICE_TERMINAL` | macOS/Linux: the terminal to open, by name or path (macOS: `terminal` or `iterm`), or a JSON argv template with one `"{cmd}"` element, e.g. `["wezterm","start","--","{cmd}"]` |
 | `CCUSAGE_CLI` | The ccusage CLI file (or `ccusageCli` in the config) |
-| `CLAUDE_OFFICE_URL` | Where the hook sends events (default `http://127.0.0.1:4317/event`) |
+| `CLAUDE_OFFICE_URL` | Where the hook sends events (default `http://127.0.0.1:4317/event`); on another machine with Tailscale, `http://100.x.y.z:4317/event` |
+| `CLAUDE_OFFICE_TAILNET_ADDR` | The office machine's Tailscale address (`100.64.0.0/10`): opens a second listener there that only takes signed events of other machines |
 | `CLAUDE_OFFICE_INBOX=0` | Turn off the hook-delivered inbox |
 | `CLAUDE_OFFICE_SOCKET=0` | Turn off delivery through the session messaging channel |
 | `CLAUDE_OFFICE_AGY_HOME` | agy data folder; `off` turns agy watching off |
@@ -132,6 +134,7 @@ plans/               Development plans and reports (written in Vietnamese)
 
 - The server listens on `127.0.0.1` only. Page APIs need the page token, which the server injects into the pages it serves.
 - The hook never sends its token: each request carries an HMAC signature, and the server signs its answer.
+- Other machines sign with their own key from `data/machines.json` (readable only by the user); a session's machine comes from the key that verified it, never from the payload. Their transcript paths, process ids and messaging sockets are ignored, and revoking a machine on `/machines.html` takes effect at once. The key is handed out once, as a downloaded file.
 - `data/` holds tasks, source settings and watcher state for one machine and is not in git. Setup adds `office-config.json`, `installed-hooks.json` (the hook commands the office wrote, so it never touches another tool's hooks), `setup-state.json`, `server.pid` and `logs/`.
 - Setup never prints a token or credential and never shows settings content other than the office's own hook entries. `/setup/whoami` and the doctor's hook round trip prove the server's identity with an HMAC over a fresh nonce, so a stranger holding the port cannot pass as the office.
 - History: `data/history/YYYY-MM-DD.jsonl`, one file per day, written in batches and deleted after `CLAUDE_OFFICE_HISTORY_DAYS`; it holds the short log texts the page shows (prompts are cut like in the Log tab), never whole prompts. The open sessions and the recently closed ones are saved to `data/office-state.json`. Timelines, older log lines and the list of sessions that left need the page token; `/debug/perf` shows the size of `data/history`.
