@@ -383,7 +383,7 @@ test('import from the skills: once, no values returned, processed ids become see
   assert.strictEqual(file.gchat.refreshToken, skillRefresh);
   assert.ok(!JSON.stringify(file).includes('evil.test'), 'token_uri is not imported');
   const data = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'sources.json'), 'utf8'));
-  assert.ok(data.state.seen.gchat.includes('spaces/AAA/messages/old1'));
+  assert.ok(data.state.seen.gchat.some(e => e.id === 'spaces/AAA/messages/old1'));
   assert.strictEqual(data.channels.gchat.spaceLabels['spaces/AAA'], 'Nhóm A');
   // Afterwards the skill files are not read: removing them changes nothing.
   fs.rmSync(skill, { recursive: true, force: true });
