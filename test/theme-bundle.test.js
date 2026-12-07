@@ -258,3 +258,19 @@ test('the appearance page offers the bundle switch and the built-in pack through
     }
   }
 });
+
+test('the built-in kiemhiep character set ships 15 valid characters and cannot be taken by a user pack', async () => {
+  const data = mkTmp('office-wuxia-chars-');
+  initModule(data);
+  await appearance.rescan();
+  const set = appearance.getCatalog().find(e => e.builtin && e.kind === 'characters' && e.id === 'kiemhiep');
+  assert.ok(set && set.valid && set.source === 'builtin');
+  assert.strictEqual(set.characters.length, 15);
+  assert.ok(set.characters.every(c => c.valid && Object.keys(c.urls).length === appearance.POSES.length));
+  const robot = set.characters.find(c => c.id === 'robot');
+  assert.ok(robot, 'built-in kiemhiep set includes robot (Moc Nhan)');
+  assert.match(robot.urls.idle, /^\/assets\/character-sets\/kiemhiep\/robot\/idle\.png\?v=\d+-\d+$/);
+  assert.ok(!appearance.userPackOk('characters', 'kiemhiep'));
+  await action('/appearance/character-set')({ set: 'kiemhiep' });
+  assert.strictEqual(appearance.getConfig().characterSet, 'kiemhiep');
+});
