@@ -30,6 +30,21 @@
 .set-step-btn.active { background: var(--primary-box); border-color: var(--primary-box); color: var(--on-primary-box); }
 .set-step { display: flex; flex-direction: column; gap: 10px; min-height: 120px; }
 .set-step .btn { align-self: flex-start; }
+.set-subcard { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 10px; background: var(--low); border: 1px solid var(--line); }
+.set-subcard h3 { margin: 0; font: 700 14px/20px 'Red Hat Display', var(--font); }
+.set-provider-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.set-provider-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--low); color: var(--muted); font: 600 12px/16px var(--font);
+  cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+}
+.set-provider-tab:hover { color: var(--text); border-color: var(--primary); }
+.set-provider-tab.active { background: var(--primary-box); border-color: var(--primary-box); color: var(--on-primary-box); }
+.set-provider-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none; }
+.set-provider-tab.installed .set-provider-dot { background: var(--t-green); }
+.set-provider-tab.active.installed .set-provider-dot { background: #86efac; }
+.set-provider-tag { font: 600 10px/14px var(--mono); padding: 1px 6px; border-radius: 999px; background: rgba(16, 185, 129, .16); color: var(--t-green); }
+.set-provider-tab.active .set-provider-tag { background: rgba(255, 255, 255, .18); color: inherit; }
 .set-nav { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
 .set-note { min-height: 16px; font-size: 12px; color: var(--t-green); }
 .set-note.error, .set-step .error { color: var(--err-text); }

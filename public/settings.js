@@ -37,9 +37,17 @@ let report = null;       // last doctor report
 let reportAge = null;    // ms timestamp of that report
 let doctorBusy = false;
 let config = null;       // GET /setup/config
-let hookPlan = null;     // { plan, uninstall }
+let hookPlan = null;     // { plan, uninstall, providers: { claude, agy, gemini, codex } }
+let hookProvider = 'claude';
 let autostart = null;    // GET /setup/autostart
 let approval = null;     // { code, scope, expiresAt }
+
+const HOOK_PROVIDER_META = [
+  { id: 'claude', label: 'AgentOffice.Setup.Hooks.ClaudeTitle', desc: 'AgentOffice.Setup.Hooks.Desc' },
+  { id: 'agy', label: 'AgentOffice.Setup.Hooks.AgyTitle', desc: 'AgentOffice.Setup.Hooks.AgyDesc' },
+  { id: 'gemini', label: 'AgentOffice.Setup.Hooks.GeminiTitle', desc: 'AgentOffice.Setup.Hooks.GeminiDesc' },
+  { id: 'codex', label: 'AgentOffice.Setup.Hooks.CodexTitle', desc: 'AgentOffice.Setup.Hooks.CodexDesc' },
+];
 
 function note(text, isError) {
   const n = $('step-note');
@@ -147,19 +155,64 @@ function renderStep() {
   } else if (id === 'hooks') {
     if (!hookPlan) html = `<p class="muted">…</p>`;
     else {
-      const p = hookPlan.plan;
-      const cmd = (p.changes.find(c => c.after) || {}).after;
-      html = `<p class="muted small">${esc(t('AgentOffice.Setup.Hooks.Desc'))}</p>
-        <p class="mono small">${esc(t('AgentOffice.Setup.Hooks.File', { file: p.file }))}</p>
-        ${cmd ? `<p class="mono small">${esc(t('AgentOffice.Setup.Hooks.Command', { command: cmd.command }))}</p>` : ''}
-        ${p.blocked ? `<p class="error">${esc(t('AgentOffice.Setup.Hooks.Blocked', { files: p.blocked.files }))}</p>` : changesHtml(p)}
-        ${p.foreign.map(f => `<p class="muted small">${esc(t('AgentOffice.Setup.Hooks.Foreign', { count: f.count, event: f.event }))}</p>`).join('')}
-        <div class="set-row">
-          ${p.changes.length && !p.blocked ? `<button class="btn primary" type="button" data-act="hooks-apply">${esc(t('AgentOffice.Setup.Hooks.Install'))}</button>${approvalButton('hooks')}` : ''}
-          ${declineButton('hooks')}
-          ${hookPlan.uninstall.changes.length ? `<button class="btn danger" type="button" data-act="hooks-uninstall">${esc(t('AgentOffice.Setup.Hooks.Uninstall'))}</button>` : ''}
-        </div>${approvalHtml('hooks')}
-        <p class="muted small">${esc(t('AgentOffice.Setup.Approval.Hint'))}</p>`;
+      const providers = hookPlan.providers || { claude: { plan: hookPlan.plan, uninstall: hookPlan.uninstall }, ...(hookPlan.agy ? { agy: hookPlan.agy } : {}) };
+      if (!providers[hookProvider]) hookProvider = 'claude';
+      const tabsHtml = `<div class="set-provider-tabs" role="tablist" aria-label="${esc(t('AgentOffice.Setup.Hooks.SelectProvider'))}">
+        ${HOOK_PROVIDER_META.filter(m => providers[m.id]).map(m => {
+          const entry = providers[m.id];
+          const installed = !entry.error && entry.plan && !entry.plan.changes.length && entry.uninstall && entry.uninstall.changes.length > 0;
+          const active = m.id === hookProvider;
+          return `<button type="button" role="tab" aria-selected="${active ? 'true' : 'false'}"
+            class="set-provider-tab${active ? ' active' : ''}${installed ? ' installed' : ''}"
+            data-act="hook-provider" data-provider="${m.id}">
+            <span class="set-provider-dot" aria-hidden="true"></span>
+            <span>${esc(t(m.label))}</span>
+            ${installed ? `<span class="set-provider-tag">${esc(t('AgentOffice.Setup.Hooks.StatusInstalled'))}</span>` : ''}
+          </button>`;
+        }).join('')}
+      </div>`;
+
+      const meta = HOOK_PROVIDER_META.find(m => m.id === hookProvider) || HOOK_PROVIDER_META[0];
+      const cur = providers[hookProvider];
+      let panelHtml = '';
+      if (cur.error) {
+        panelHtml = `<div class="set-subcard">
+          <h3>${esc(t(meta.label))}</h3>
+          <p class="error">${esc(cur.error)}</p>
+        </div>`;
+      } else if (hookProvider === 'claude') {
+        const p = cur.plan;
+        const cmd = (p.changes.find(c => c.after) || {}).after;
+        panelHtml = `<div class="set-subcard">
+          <h3>${esc(t(meta.label))}</h3>
+          <p class="muted small">${esc(t(meta.desc))}</p>
+          <p class="mono small">${esc(t('AgentOffice.Setup.Hooks.File', { file: p.file }))}</p>
+          ${cmd ? `<p class="mono small">${esc(t('AgentOffice.Setup.Hooks.Command', { command: cmd.command }))}</p>` : ''}
+          ${p.blocked ? `<p class="error">${esc(t('AgentOffice.Setup.Hooks.Blocked', { files: p.blocked.files }))}</p>` : changesHtml(p)}
+          ${(p.foreign || []).map(f => `<p class="muted small">${esc(t('AgentOffice.Setup.Hooks.Foreign', { count: f.count, event: f.event }))}</p>`).join('')}
+          <div class="set-row">
+            ${p.changes.length && !p.blocked ? `<button class="btn primary" type="button" data-act="hooks-apply">${esc(t('AgentOffice.Setup.Hooks.Install'))}</button>${approvalButton('hooks')}` : ''}
+            ${declineButton('hooks')}
+            ${cur.uninstall.changes.length ? `<button class="btn danger" type="button" data-act="hooks-uninstall">${esc(t('AgentOffice.Setup.Hooks.Uninstall'))}</button>` : ''}
+          </div>${approvalHtml('hooks')}
+          <p class="muted small">${esc(t('AgentOffice.Setup.Approval.Hint'))}</p>
+        </div>`;
+      } else {
+        const p = cur.plan;
+        const cmd = (p.changes.find(c => c.after) || {}).after;
+        panelHtml = `<div class="set-subcard">
+          <h3>${esc(t(meta.label))}</h3>
+          <p class="muted small">${esc(t(meta.desc))}</p>
+          <p class="mono small">${esc(t('AgentOffice.Setup.Hooks.File', { file: p.file }))}</p>
+          ${cmd ? `<p class="mono small">${esc(t('AgentOffice.Setup.Hooks.Command', { command: cmd.command }))}</p>` : ''}
+          ${changesHtml(p)}
+          <div class="set-row">
+            ${p.changes.length ? `<button class="btn primary" type="button" data-act="provider-hooks-apply" data-provider="${hookProvider}">${esc(t('AgentOffice.Setup.Hooks.Install'))}</button>` : ''}
+            ${cur.uninstall.changes.length ? `<button class="btn danger" type="button" data-act="provider-hooks-uninstall" data-provider="${hookProvider}">${esc(t('AgentOffice.Setup.Hooks.Uninstall'))}</button>` : ''}
+          </div>
+        </div>`;
+      }
+      html = `<p class="muted small">${esc(t('AgentOffice.Setup.Hooks.PickerHint'))}</p>${tabsHtml}${panelHtml}`;
     }
   } else if (id === 'roots') {
     if (!config) html = `<p class="muted">…</p>`;
@@ -223,6 +276,26 @@ async function act(btn) {
       if (!confirm(t('AgentOffice.Setup.Hooks.ConfirmUninstall', { file: p.file }))) return;
       await postJson('/setup/hooks/uninstall', { planHash: p.planHash });
       note(t('AgentOffice.Setup.Hooks.Removed'));
+      hookPlan = await postJson('/setup/hooks/plan');
+    } else if (a === 'hook-provider') {
+      hookProvider = btn.dataset.provider || 'claude';
+    } else if (a === 'provider-hooks-apply') {
+      const prov = btn.dataset.provider;
+      const cur = hookPlan && hookPlan.providers && hookPlan.providers[prov];
+      const p = cur && cur.plan;
+      if (!p || !confirm(t('AgentOffice.Setup.Hooks.ConfirmInstall', { file: p.file }))) return;
+      const r = await postJson('/setup/provider-hooks/apply', { provider: prov, planHash: p.planHash });
+      const meta = HOOK_PROVIDER_META.find(m => m.id === prov);
+      note(t('AgentOffice.Setup.Hooks.ProviderInstalled', { provider: meta ? t(meta.label) : prov, backup: r.result.backup || '—' }));
+      hookPlan = await postJson('/setup/hooks/plan');
+    } else if (a === 'provider-hooks-uninstall') {
+      const prov = btn.dataset.provider;
+      const cur = hookPlan && hookPlan.providers && hookPlan.providers[prov];
+      const p = cur && cur.uninstall;
+      if (!p || !confirm(t('AgentOffice.Setup.Hooks.ConfirmUninstall', { file: p.file }))) return;
+      await postJson('/setup/provider-hooks/uninstall', { provider: prov, planHash: p.planHash });
+      const meta = HOOK_PROVIDER_META.find(m => m.id === prov);
+      note(t('AgentOffice.Setup.Hooks.ProviderRemoved', { provider: meta ? t(meta.label) : prov }));
       hookPlan = await postJson('/setup/hooks/plan');
     } else if (a === 'approval') {
       approval = (await postJson('/setup/approval', { scope: btn.dataset.scope }));

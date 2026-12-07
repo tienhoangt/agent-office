@@ -313,12 +313,15 @@ const STATE_SAVE_MS = Number(process.env.CLAUDE_OFFICE_STATE_SAVE_MS) > 0 ? Numb
 const history = createHistory({ dir: path.join(DATA_DIR, 'history'), days: HISTORY_DAYS, timeZone: OFFICE_TZ });
 const stateSaver = createStateSaver({ file: STATE_FILE, delayMs: STATE_SAVE_MS, build: () => officeState() });
 
-const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
+const SUBAGENT_TOOLS = new Set(['Task', 'Agent', 'invoke_subagent']);
 const MODE_BY_TOOL = {
   Read: 'research', Grep: 'research', Glob: 'research', WebFetch: 'research', WebSearch: 'research',
-  Bash: 'shell', PowerShell: 'shell',
+  read_file: 'research', read_many_files: 'research', search_web: 'research', google_web_search: 'research',
+  web_fetch: 'research', list_dir: 'research', grep_search: 'research', find_by_name: 'research',
+  Bash: 'shell', PowerShell: 'shell', run_command: 'shell', run_shell_command: 'shell', shell: 'shell',
   Edit: 'code', Write: 'code', MultiEdit: 'code', NotebookEdit: 'code',
-  Task: 'plan', Agent: 'plan',
+  edit_file: 'code', write_file: 'code', replace: 'code', apply_patch: 'code',
+  Task: 'plan', Agent: 'plan', invoke_subagent: 'plan', run_workflow: 'plan', define_subagent: 'plan',
 };
 
 function now() { return Date.now(); }
@@ -454,7 +457,8 @@ function moveCoordinator(c, target) {
 // A coordinator object (not seated, not in agents yet). Its id is its session key.
 function newCoordinator(key, { provider, machine, sessionId }) {
   const c = {
-    id: key, kind: 'claude', provider, machine, sessionKey: key, type: 'coordinator', name: 'Claude', model: null,
+    id: key, kind: 'claude', provider, machine, sessionKey: key, type: 'coordinator',
+    name: provider === 'claude' ? 'Claude' : provider, model: null,
     sessionId, status: 'idle', activity: null, mode: null, tool: null, context: null,
     dept: null, room: null, seat: 0, hue: 0, joinedAt: now(), updatedAt: now(),
   };
@@ -468,13 +472,16 @@ function ensureClaude(p) {
   let c = agents.get(id);
   if (!c) {
     c = newCoordinator(id, { provider: p.provider, machine: p.machine, sessionId });
+    if (p.provider !== 'claude') c.hookDriven = true;
     agents.set(id, c);
     seatCoordinator(c);
     c.isNew = true; // modules hear about it once the event is applied (see emitModules)
   }
   c.lastSeen = now();
+  if (p.provider !== 'claude') c.hookDriven = true;
   if (p.transcript_path) c.transcript = p.transcript_path;
   if (p.cwd) c.cwd = p.cwd;
+  if (p.model) c.model = p.model;
   // What the transcript scan has read so far; the background tick reads the rest.
   const info = scanQueue.enqueue(c.transcript, { tail: true });
   c.name = sessionName(c, info, c.name);
@@ -819,8 +826,31 @@ function sessionAttention(params) {
 // (a late SessionStart must not reset a working session, nor bring back one that already ended).
 const ENDED_SESSION_KEEP_MS = 10 * 60000;
 const endedSessions = new Map(); // session key -> hook start time of its SessionEnd (pruned by housekeeping)
+// Subagent conversation IDs (e.g. Antigravity invoke_subagent) mapped to their parent session so
+// hooks firing inside a subagent conversation route to the subagent rather than creating a coordinator.
+const SUBAGENT_CONV_MAX = 500;
+const subagentConvs = new Map(); // subConvId -> { provider, sessionId, at }
+function registerSubagentConversation(subConvId, provider, parentSessionId) {
+  if (typeof subConvId !== 'string' || !SESSION_ID.test(subConvId)) return;
+  if (typeof parentSessionId !== 'string' || !SESSION_ID.test(parentSessionId)) return;
+  if (subagentConvs.size >= SUBAGENT_CONV_MAX) {
+    const oldest = subagentConvs.keys().next().value;
+    if (oldest) subagentConvs.delete(oldest);
+  }
+  subagentConvs.set(subConvId, { provider, sessionId: parentSessionId, at: now() });
+}
 // nonce: of the signed hook request; messages handed to the hook in the answer are issued with it.
 function handleEvent(p, ts = null, nonce = null) {
+  // Re-route hooks emitted by a known Antigravity subagent conversation to its parent session.
+  if (p.provider !== 'claude' && !p.agent_id && p.session_id && subagentConvs.has(p.session_id)) {
+    const link = subagentConvs.get(p.session_id);
+    if (link && link.provider === p.provider) {
+      const subId = p.session_id;
+      const mappedEv = p.hook_event_name === 'Stop' ? 'SubagentStop'
+        : p.hook_event_name === 'SessionStart' ? 'SubagentStart' : p.hook_event_name;
+      p = { ...p, session_id: link.sessionId, agent_id: subId, hook_event_name: mappedEv };
+    }
+  }
   const ev = p.hook_event_name || p.event || 'Unknown';
   rawEvents.unshift({ t: now(), ev, tool: p.tool_name, agent_id: p.agent_id, agent_type: p.agent_type,
     session: p.session_id, tool_use_id: p.tool_use_id, notification_type: p.notification_type, keys: p.keys });
@@ -876,7 +906,12 @@ function handleEvent(p, ts = null, nonce = null) {
       setStatus(claude, 'working', msg('AgentOffice.Activity.ReadingRequest'), 'plan');
       addLog(claude, msg('AgentOffice.Log.PromptReceived', { prompt: short(p.prompt, 50) }), 'working', undefined, 'prompt');
       // A message sent through the session's inbox socket opened this turn: it arrived.
-      if (INBOX_ON && !p.agent_id) confirmSeen(claude, new Set(inboxIdsIn(p.prompt)));
+      if (INBOX_ON && p.provider === 'claude' && !p.agent_id) confirmSeen(claude, new Set(inboxIdsIn(p.prompt)));
+      break;
+
+    case 'PreInvocation':
+    case 'PostInvocation':
+      setStatus(owner, 'working', msg('AgentOffice.Activity.Thinking'), 'plan');
       break;
 
     case 'PreToolUse': {
@@ -1124,12 +1159,16 @@ function removeSession(key) {
 // Their module owns their lifetime (housekeeping leaves them alone); they never enter recentSessions.
 const { createExternalSessions } = require('./lib/external-session');
 const externalSessions = createExternalSessions({
-  agents, now, seatCoordinator, removeAgent, rebalanceDepartments, setStatus, addLog, broadcast,
+  agents, now, seatCoordinator, createSubagent, removeAgent, rebalanceDepartments, setStatus, addLog, broadcast,
   nameFor: key => names.get(key) || null,
   onLeft: noteSessionLeft,
 });
 // upsertExternalSession({ provider, sessionId, cwd, status, activity, model }) -> agent
 const upsertExternalSession = payload => externalSessions.upsert(payload);
+// upsertExternalSubagent({ provider, sessionId, subagentId, type, name, status, activity, mode, tool, model }) -> subagent|null
+const upsertExternalSubagent = payload => externalSessions.upsertSubagent(payload);
+// hasExternalHookSession(provider, sessionId) -> true when hooks already own this coordinator
+const hasExternalHookSession = (provider, sessionId) => externalSessions.hasHookSession(provider, sessionId);
 // removeExternalSession(agentId) -> true when it was in the office
 const removeExternalSession = id => externalSessions.remove(id);
 
@@ -1187,7 +1226,7 @@ setInterval(() => {
 // recorded like a SessionEnd so a late async event cannot bring the session back.
 function livenessTick() {
   // Asked by agent id (the session key), so the answer names the exact session.
-  const byKey = coordinators().map(c => ({ provider: c.provider, pid: c.pid, lastSeen: c.lastSeen, sessionId: c.id }));
+  const byKey = coordinators().map(c => ({ provider: c.provider, hookDriven: !!c.hookDriven, pid: c.pid, lastSeen: c.lastSeen, sessionId: c.id }));
   const leaving = sessionsToRemove(byKey, { now: now(), staleMs: STALE_SESSION_MS });
   for (const { sessionId: key, reason } of leaving) {
     const c = agents.get(key);
@@ -1912,23 +1951,26 @@ function cleanToolInput(raw) {
 const REMOTE_CWD_MAX = 260;
 const remoteCwd = v => (typeof v === 'string' && v ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, REMOTE_CWD_MAX) || undefined : undefined);
 
+const HOOK_PROVIDERS = new Set(['claude', 'agy', 'gemini', 'codex']);
 // machine: 'local' for this machine's hooks, else the id whose key verified the request. An event
 // of another machine keeps no path the office could open: no transcript, cwd as text only.
-function sanitizeEvent(raw, machine = 'local') {
+function sanitizeEvent(raw, machine = 'local', provider = 'claude') {
   const remote = machine !== 'local';
+  const prov = HOOK_PROVIDERS.has(provider) ? provider : 'claude';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('payload must be a JSON object');
   const sessionId = raw.session_id;
   if (sessionId !== undefined && !(typeof sessionId === 'string' && SESSION_ID.test(sessionId))) throw new Error('invalid session_id');
   const agentId = raw.agent_id ?? undefined;
   if (agentId !== undefined && !(typeof agentId === 'string' && AGENT_ID.test(agentId))) throw new Error('invalid agent_id');
   return {
-    // Hooks posting to /event are Claude Code's; the machine comes from the verified key (see eventKey).
-    provider: 'claude', machine,
+    // Provider comes from the verified hook route/header (allowlisted); machine from the verified key.
+    provider: prov, machine,
     hook_event_name: textField(raw.hook_event_name, 64) || textField(raw.event, 64),
     session_id: sessionId,
     cwd: remote ? remoteCwd(raw.cwd)
       : typeof raw.cwd === 'string' && raw.cwd.length <= PATH_MAX && isLocalAbsolute(raw.cwd) ? raw.cwd : undefined,
-    transcript_path: remote ? undefined : transcriptPath(raw.transcript_path),
+    transcript_path: remote || prov !== 'claude' ? undefined : transcriptPath(raw.transcript_path),
+    model: prov !== 'claude' ? textField(raw.model, 60) : undefined,
     tool_name: textField(raw.tool_name, 128),
     tool_use_id: textField(raw.tool_use_id, 128),
     agent_id: agentId,
@@ -2011,7 +2053,8 @@ function handleHookPost(req, res, { machinesOnly = false } = {}) {
     // The doctor's hook round trip: noted by probe id (lib/setup-routes.js), never an agent.
     if (!remote && body.hook_event_name === 'OfficeSetupProbe') return setupRoutes.recordProbe(body);
     const started = performance.now();
-    const event = sanitizeEvent(body, machine);
+    const rawProv = String(req.headers['x-office-provider'] || 'claude').toLowerCase();
+    const event = sanitizeEvent(body, machine, HOOK_PROVIDERS.has(rawProv) ? rawProv : 'claude');
     // Another machine's clock may differ: its events are ordered by when they arrive here.
     const t0 = remote ? Date.now() : hookT0;
     const { claude, hookOutput, inboxIds } = handleEvent(event, t0, nonce);
@@ -2023,11 +2066,11 @@ function handleHookPost(req, res, { machinesOnly = false } = {}) {
     if (present) emitModules(claude);
     // SessionStart hooks first look up the claude pid (async, ~1 s): not a round trip Claude waits on.
     if (hookT0 && !remote && event.hook_event_name !== 'SessionStart') perf.hookRoundTripMs.add(Date.now() - hookT0);
-    // Pid headers of another machine are never read.
-    if (present && !remote) inBackground('claude pid lookup', trackClaudePid(claude, req.headers));
+    // Pid headers of another machine (or non-Claude hook providers) are never read for Claude pid tracking.
+    if (present && !remote && event.provider === 'claude') inBackground('claude pid lookup', trackClaudePid(claude, req.headers));
     const reply = { ok: true };
-    if (hookOutput) reply.hook = hookOutput;
-    if (inboxIds && inboxIds.length) reply.inboxIds = inboxIds;
+    if (hookOutput && event.provider === 'claude') reply.hook = hookOutput;
+    if (inboxIds && inboxIds.length && event.provider === 'claude') reply.inboxIds = inboxIds;
     // Asks the SessionStart hook for the session's inbox address, now that this answer proves the
     // server knows the hook token (the hook checks the signature before sending anything).
     if (event.hook_event_name === 'SessionStart' && present && SOCKET_ON && isLocalClaude(claude)) reply.socket = true;
@@ -2773,7 +2816,8 @@ const moduleCtx = {
   PORT, // the port actually served: the Google sign-in's loopback redirect URI is built from it
   agents, list, coordinators, broadcast, addLog, moveCoordinator, openSession, allowedRoots, renameSession,
   roomName, rehueDept,
-  upsertExternalSession, removeExternalSession,
+  upsertExternalSession, upsertExternalSubagent, hasExternalHookSession, removeExternalSession,
+  registerSubagentConversation,
   getLog: () => log,
   // tasks linked to an existing session (lib/tasks.js)
   findSession, searchSessions, history: history.enabled ? history : null,
