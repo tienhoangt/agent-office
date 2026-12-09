@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 56" fill="none">
+  <rect x="6" y="8" width="76" height="40" rx="6" fill="#312E4B" stroke="#1E1B2E" stroke-width="2.5"/>
+  <rect x="12" y="13" width="64" height="30" rx="3" fill="#FEF3C7" stroke="#FCD34D" stroke-width="1.4"/>
+  <!-- Ink-wash mountain & moon -->
+  <path d="M16 38l14-14 10 8 14-16 18 22H16z" fill="#64748B" opacity="0.55"/>
+  <circle cx="62" cy="21" r="4.5" fill="#F59E0B" opacity="0.8"/>
+  <line x1="33" y1="13" x2="33" y2="43" stroke="#312E4B" stroke-width="1.5"/>
+  <line x1="55" y1="13" x2="55" y2="43" stroke="#312E4B" stroke-width="1.5"/>
+</svg>

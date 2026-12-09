@@ -4,12 +4,17 @@
 // only through textContent, never through an HTML or CSS string.
 'use strict';
 
-const OFFICE_PRESETS = ['default', 'light', 'night', 'kiemhiep'];
+const OFFICE_PRESETS = ['default', 'light', 'night', 'kiemhiep', 'tienhiep', 'dragonball', 'lf2', 'remix'];
 const OFFICE_FLOORS = ['plain', 'tile', 'wood', 'check', 'stone'];
+const OFFICE_ACTIONS = ['working', 'perform', 'sparring', 'arena'];
 const OFFICE_THEME_VARS = ['--bg', '--low', '--surface', '--high', '--primary', '--primary-box', '--floor', '--wall', '--line'];
-const OFFICE_ROOM_KEYS = ['hall', 'dept0', 'dept1', 'dept2', 'dept3', 'dept4', 'dept5'];
+const OFFICE_ROOM_KEYS = ['hall', 'dept0', 'dept1', 'dept2', 'dept3', 'dept4', 'dept5', 'dept6', 'dept7', 'dept8', 'dept9'];
 // Built-in room colours (a room whose colour is null keeps its one).
-const OFFICE_ROOM_COLORS = { hall: '#C4A484', dept0: '#B8CCE4', dept1: '#B7DFC7', dept2: '#D3BFE0', dept3: '#CBD2D6', dept4: '#D2C8C4', dept5: '#C9D9D3' };
+const OFFICE_ROOM_COLORS = {
+  hall: '#C4A484',
+  dept0: '#B8CCE4', dept1: '#B7DFC7', dept2: '#D3BFE0', dept3: '#CBD2D6', dept4: '#D2C8C4',
+  dept5: '#C9D9D3', dept6: '#DDD2B8', dept7: '#C4D6E4', dept8: '#DEC4D0', dept9: '#C8DEC4',
+};
 const OFFICE_HEX = /^#[0-9a-fA-F]{6}$/;
 
 function officeRoomOf(appearance, key) {
@@ -21,7 +26,7 @@ function officeRoomOf(appearance, key) {
 function officeRoomName(appearance, key) {
   const r = officeRoomOf(appearance, key);
   if (r && typeof r.name === 'string' && r.name) return r.name;
-  const m = /^dept(\d)$/.exec(key || '');
+  const m = /^dept(\d+)$/.exec(key || '');
   return m ? `P${Number(m[1]) + 1}` : t('AgentOffice.Room.Hall');
 }
 // The colour of a room key: the configured #rrggbb, else the built-in one.
@@ -31,7 +36,8 @@ function officeRoomColor(appearance, key) {
   return Object.hasOwn(OFFICE_ROOM_COLORS, key) ? OFFICE_ROOM_COLORS[key] : '#999999';
 }
 
-// The preset as a class on <html> (theme-light, theme-night, theme-kiemhiep; none for default) and each allowed
+// The preset as a class on <html> (theme-light, theme-night, theme-kiemhiep, theme-tienhiep,
+// theme-dragonball, theme-lf2, theme-remix; none for default) and each allowed
 // colour override as an inline variable; an override no longer set is removed.
 function applyOfficeTheme(theme) {
   if (typeof rememberOfficeTheme === 'function') rememberOfficeTheme(theme);

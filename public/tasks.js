@@ -11,7 +11,7 @@ const STATUS_LABEL = { new: 'AgentOffice.Tasks.Status.New', assigned: 'AgentOffi
   done: 'AgentOffice.Tasks.Status.Done', failed: 'AgentOffice.Tasks.Status.Failed' };
 // A label of one of the tables above: a resource key, a product name, or (unknown value) the value itself.
 const label = (table, value) => (table[value] ? t(table[value], null, table[value]) : value);
-const DEPARTMENTS = 6;
+const DEPARTMENTS = 10;
 const HOME_DIR = 'd:\\brainstorm';
 
 let state = {};            // last /events snapshot

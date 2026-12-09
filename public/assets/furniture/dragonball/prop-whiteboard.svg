@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 56" fill="none">
+  <rect x="6" y="8" width="76" height="40" rx="8" fill="#F97316" stroke="#1E293B" stroke-width="2.5"/>
+  <rect x="12" y="13" width="64" height="30" rx="4" fill="#FFFBEB" stroke="#1E293B" stroke-width="1.5"/>
+  <!-- Tournament Bracket Lines -->
+  <path d="M20 21h10v6H20M20 35h10v-6M30 28h12M68 21H58v6h10M68 35H58v-6M58 28H46" stroke="#1E293B" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="44" cy="28" r="4" fill="#FACC15" stroke="#1E293B" stroke-width="1.5"/>
+</svg>

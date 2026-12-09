@@ -88,10 +88,13 @@ test('session keys: local Claude keeps the short form, other sessions name provi
 test('sanitize: no input gives the default look', () => {
   const d = appearance.sanitizeAppearance(undefined);
   assert.deepStrictEqual(d.characters.coordinatorPool, ['malePerson', 'femalePerson']);
-  assert.strictEqual(d.characters.byProvider.gemini, 'robot');
+  assert.strictEqual(d.characters.byProvider.workflow, 'robot');
+  assert.strictEqual(d.characters.byProvider.gemini, undefined);
+  assert.strictEqual(d.characters.byProvider.agy, undefined);
   assert.deepStrictEqual(Object.keys(d.rooms), appearance.ROOM_KEYS);
   assert.deepStrictEqual({ ...d.rooms.hall }, { name: null, color: null });
   assert.strictEqual(d.theme.preset, 'default');
+  assert.strictEqual(d.theme.action, 'working');
 });
 
 test('sanitize: bad items are dropped one by one, good ones kept', () => {
@@ -103,7 +106,7 @@ test('sanitize: bad items are dropped one by one, good ones kept', () => {
       "bySession": {"claude:abc": "my-pack", "gemini@laptop:abc": "robot", "abc": "robot", "claude@local:x": "robot"}
     },
     "rooms": {"hall": {"name": "  Sảnh  ", "color": "#AABBCC"}, "dept0": {"name": "", "color": "red"},
-              "dept1": {"name": "x\\u0007y"}, "dept9": {"name": "nope"}},
+              "dept1": {"name": "x\\u0007y"}, "dept10": {"name": "nope"}},
     "theme": {"preset": "night", "floor": "lava", "vars": {"--bg": "#000000", "--evil": "#111111", "--line": "url(x)"},
               "furniture": "my-furniture", "emotes": "aux"}
   }`);
@@ -116,7 +119,7 @@ test('sanitize: bad items are dropped one by one, good ones kept', () => {
   assert.deepStrictEqual({ ...c.rooms.hall }, { name: 'Sảnh', color: '#aabbcc' });
   assert.deepStrictEqual({ ...c.rooms.dept0 }, { name: null, color: null });
   assert.strictEqual(c.rooms.dept1.name, null);
-  assert.ok(!Object.hasOwn(c.rooms, 'dept9'));
+  assert.ok(!Object.hasOwn(c.rooms, 'dept10'));
   assert.strictEqual(c.theme.preset, 'night');
   assert.strictEqual(c.theme.floor, 'plain');
   assert.deepStrictEqual({ ...c.theme.vars }, { '--bg': '#000000' });
@@ -183,10 +186,12 @@ test('missing poses map to stand-ins', () => {
   const m = appearance.poseMap(['idle', 'back', 'think', 'talk']);
   assert.strictEqual(m.cheer0, 'idle');
   assert.strictEqual(m.walk3, 'idle');
-  const w = appearance.poseMap(['idle', 'back', 'think', 'talk', 'walk0', 'cheer1']);
+  assert.strictEqual(m.interact, 'talk');
+  const w = appearance.poseMap(['idle', 'back', 'think', 'talk', 'interact', 'walk0', 'cheer1']);
   assert.strictEqual(w.walk5, 'walk0');
   assert.strictEqual(w.cheer1, 'cheer1');
   assert.strictEqual(w.cheer0, 'idle');
+  assert.strictEqual(w.interact, 'interact');
 });
 
 // ---------- config file ----------
@@ -459,9 +464,10 @@ test('server: a pack copied into data/assets shows up within 10 s and is served 
     assert.ok(state.appearance && state.appearance.rooms.hall, 'snapshot has the appearance key');
     assert.ok(!('bySession' in state.appearance));
 
-    // Copy the whole shipped cast as a user set, as Explorer would (file times kept).
+    // Copy the whole shipped cast as a user set, as Explorer would (file times kept), plus one unknown file.
     const dest = path.join(tmp, 'data', 'assets', 'characters', 'test-pack');
     fs.cpSync(BUILTIN, dest, { recursive: true, preserveTimestamps: true });
+    writeOld(path.join(dest, 'robot', 'extra.png'), makePng());
     for (const d of fs.readdirSync(dest, { withFileTypes: true })) {
       const p = path.join(dest, d.name);
       if (d.isDirectory()) for (const f of fs.readdirSync(p)) fs.utimesSync(path.join(p, f), OLD, OLD);
@@ -478,8 +484,9 @@ test('server: a pack copied into data/assets shows up within 10 s and is served 
     assert.ok(pack, 'test-pack listed as valid within the scan interval');
     assert.deepStrictEqual(pack.characters.filter(c => c.valid).map(c => c.id), appearance.BUILTIN_CHARACTERS);
     const robot = pack.characters.find(c => c.id === 'robot');
-    assert.ok(robot.files.some(f => f.file === 'interact.png' && f.reason === 'name'), 'unknown file names are flagged');
-    assert.strictEqual((await request('/user-assets/characters/test-pack/robot/interact.png')).status, 404, 'and never served');
+    assert.ok(robot.files.some(f => f.file === 'extra.png' && f.reason === 'name'), 'unknown file names are flagged');
+    assert.strictEqual((await request('/user-assets/characters/test-pack/robot/extra.png')).status, 404, 'and never served');
+    assert.strictEqual((await request(robot.urls.interact)).status, 200, 'interact.png is a valid pose');
     const img = await request(robot.urls.idle);
     assert.strictEqual(img.status, 200);
     assert.strictEqual(img.headers['cache-control'], 'public, max-age=31536000, immutable');
@@ -567,9 +574,12 @@ test('server: upload a character folder as a set over HTTP; body limits per acti
 const usableBuiltins = () => new Set(appearance.BUILTIN_CHARACTERS);
 const cfgWith = characters => appearance.sanitizeAppearance({ characters });
 
-test('resolveCharacter: an agy session opened in its own terminal is a robot by default', () => {
+test('resolveCharacter: agy and gemini sessions use the coordinator pool like claude by default', () => {
   const cfg = cfgWith({});
-  assert.strictEqual(appearance.resolveCharacter({ id: 'agy:s1', kind: 'claude', provider: 'agy', sessionId: 's1' }, cfg, usableBuiltins()), 'robot');
+  assert.ok(['malePerson', 'femalePerson'].includes(
+    appearance.resolveCharacter({ id: 'agy:s1', kind: 'claude', provider: 'agy', sessionId: 's1' }, cfg, usableBuiltins())));
+  assert.ok(['malePerson', 'femalePerson'].includes(
+    appearance.resolveCharacter({ id: 'gemini:s1', kind: 'claude', provider: 'gemini', sessionId: 's1' }, cfg, usableBuiltins())));
   assert.ok(['malePerson', 'femalePerson'].includes(
     appearance.resolveCharacter({ id: 'claude:s1', kind: 'claude', provider: 'claude', sessionId: 's1' }, cfg, usableBuiltins())));
 });
@@ -593,9 +603,10 @@ test('resolveCharacter: type, then provider, then pool; a character the set lack
   assert.strictEqual(appearance.resolveCharacter(sub('gone'), cfg, usable), 'malePerson');
   assert.strictEqual(appearance.resolveCharacter(sub('workflow-subagent'), cfg, usable), 'malePerson');
   assert.strictEqual(appearance.resolveCharacter(sub('workflow-subagent'), cfg, new Set([...usable, 'my-pack'])), 'my-pack');
-  // Old agents without provider: CLI calls carry the CLI as type.
+  // Old agents without provider: CLI calls carry the CLI as type and use the subagent pool like normal agents.
   assert.strictEqual(appearance.providerOf(sub('gemini', { external: true })), 'gemini');
-  assert.strictEqual(appearance.resolveCharacter(sub('gemini', { external: true }), cfgWith({}), usable), 'robot');
+  assert.ok(appearance.defaults().characters.subagentPool.includes(
+    appearance.resolveCharacter(sub('gemini', { external: true }), cfgWith({}), usable)));
   // A pool with nothing of the set left: a stable hash over every character of the set.
   const empty = cfgWith({ subagentPool: ['my-pack'] });
   const first = appearance.resolveCharacter(sub('tester'), empty, usable);
@@ -644,6 +655,11 @@ test('resolveCharacter: the pool hash matches the page fallback (same pick befor
   for (const type of ['tester', 'Explore', 'code-reviewer', 'planner']) {
     assert.strictEqual(appearance.resolveCharacter({ id: type, kind: 'subagent', type }, cfg, usableBuiltins()), SUB[hashOf(type) % SUB.length]);
   }
+  // Multiple subagents of the same type spread across the pool by their unique id.
+  const cast = new Set(['goku', 'vegeta', 'gohan', 'trunks', 'piccolo', 'krillin', 'bulma', 'android18', 'frieza', 'beerus']);
+  const spread = new Set(Array.from({ length: 15 }, (_, i) =>
+    appearance.resolveCharacter({ id: `sub:agy:sess:conv-${i}-xyz`, kind: 'subagent', type: 'research' }, cfg, cast)));
+  assert.ok(spread.size >= 5, `expected distinct characters for same-type subagents, got ${spread.size}`);
 });
 
 test('character actions: bad scope, key and pack are refused; null clears; changes are saved', async () => {
@@ -681,10 +697,10 @@ test('character actions: bad scope, key and pack are refused; null clears; chang
   assert.deepStrictEqual(saved.bySession, { 'claude@laptop:abc': 'maleAdventurer', 'claude@desk:abc': 'robot' });
 
   await act({ scope: 'session', key: 'claude@desk:abc', pack: null });
-  await act({ scope: 'provider', key: 'agy', pack: null });
+  await act({ scope: 'provider', key: 'workflow', pack: null });
   const after = appearance.getConfig().characters;
   assert.deepStrictEqual({ ...after.bySession }, { 'claude@laptop:abc': 'maleAdventurer' });
-  assert.ok(!Object.hasOwn(after.byProvider, 'agy'), 'the agy default is cleared');
+  assert.ok(!Object.hasOwn(after.byProvider, 'workflow'), 'the workflow default is cleared');
   assert.strictEqual(after.byProvider.gemini, 'femalePerson');
 
   // Survives a restart (the module reads the file again).
@@ -732,7 +748,7 @@ test('snapshot assign: one character of the active set per agent present, chosen
   ctx.list = () => agents;
   const { assign } = appearance.snapshot().appearance;
   assert.strictEqual(assign['sub-1'], 'zombie');
-  assert.strictEqual(assign['agy:s2'], 'robot');
+  assert.ok(['malePerson', 'femalePerson'].includes(assign['agy:s2']));
   assert.ok(['malePerson', 'femalePerson'].includes(assign['claude:s1']));
   const { types } = await appearance.gets['/appearance/config']();
   assert.ok(types.includes('tester'), 'types seen are listed for the appearance page');
@@ -1034,7 +1050,7 @@ test('theme: colour overrides outside the list or not #RRGGBB are dropped on loa
   const data = mkTmp('office-app-theme-');
   initModule(data);
   await appearance.rescan();
-  for (const body of [{ preset: 'neon' }, { floor: 'lava' }, { vars: 'x' }, { vars: { '--text': '#000000' } },
+  for (const body of [{ preset: 'neon' }, { floor: 'lava' }, { action: 'fly' }, { vars: 'x' }, { vars: { '--text': '#000000' } },
     { vars: { '--bg': 'red' } }, { vars: { '--bg': '#000000', '--evil': '#111111' } }, { furniture: 'no-such-pack' },
     { emotes: '../x' }, { furniture: 'default' }]) {
     await assert.rejects(setTheme(body), e => !!errKey(e), JSON.stringify(body));
@@ -1042,15 +1058,21 @@ test('theme: colour overrides outside the list or not #RRGGBB are dropped on loa
   assert.ok(!fs.existsSync(path.join(data, 'appearance.json')), 'nothing written for refused changes');
 
   const rev0 = appearance.getRev();
-  await setTheme({ preset: 'night', floor: 'wood', vars: { '--bg': '#101010', '--floor': '#202020' } });
+  await setTheme({ preset: 'night', floor: 'wood', action: 'perform', vars: { '--bg': '#101010', '--floor': '#202020' } });
   await setTheme({ vars: { '--wall': '#303030' } }); // vars replaces the whole map
   const th = appearance.getConfig().theme;
   assert.strictEqual(th.preset, 'night');
   assert.strictEqual(th.floor, 'wood');
+  assert.strictEqual(th.action, 'perform');
   assert.deepStrictEqual({ ...th.vars }, { '--wall': '#303030' });
   assert.ok(appearance.getRev() > rev0);
   initModule(data);
   assert.strictEqual(appearance.getConfig().theme.floor, 'wood', 'kept across a restart');
+  assert.strictEqual(appearance.getConfig().theme.action, 'perform', 'action kept across a restart');
+  for (const act of ['sparring', 'arena', 'working']) {
+    await setTheme({ action: act });
+    assert.strictEqual(appearance.getConfig().theme.action, act);
+  }
 });
 
 test('theme: a furniture or emote pack is chosen whole; a slot it lacks stays built in', async () => {
@@ -1094,7 +1116,7 @@ test('rooms: names are stored as typed, colours must be #RRGGBB, roomName and ro
   assert.strictEqual(appearance.roomName('dept1'), 'P2');
   assert.strictEqual(appearance.roomName('hall').key, 'AgentOffice.Room.Hall', 'the hall is translated on the page');
   assert.strictEqual(appearance.roomHue('dept1'), null);
-  for (const body of [{}, { rooms: 'x' }, { rooms: { dept9: { name: 'x' } } }, { rooms: { lounge: {} } },
+  for (const body of [{}, { rooms: 'x' }, { rooms: { dept10: { name: 'x' } } }, { rooms: { lounge: {} } },
     { rooms: { dept1: { color: '#E8A87' } } }, { rooms: { dept1: { color: 'red' } } }, { rooms: { dept1: { color: 'url(x)' } } },
     { rooms: { dept1: { name: 'x'.repeat(31) } } }, { rooms: { dept1: { name: 'a\u0007b' } } }, { rooms: { dept1: { name: 5 } } },
     { rooms: { dept1: 'Backend' } }]) {

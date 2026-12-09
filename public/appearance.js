@@ -180,9 +180,27 @@ function renderSets() {
   $('ap-set-note').textContent = want === shown.id ? '' : t('AgentOffice.Appearance.Set.Missing', { id: want });
 }
 
+const ACTION_KEYS = {
+  working: 'AgentOffice.Appearance.Action.Working',
+  perform: 'AgentOffice.Appearance.Action.Perform',
+  sparring: 'AgentOffice.Appearance.Action.Sparring',
+  arena: 'AgentOffice.Appearance.Action.Arena',
+};
+function renderActionSwitch() {
+  const cur = (config && config.config && config.config.theme && config.config.theme.action) || 'working';
+  $('ap-action').replaceChildren(...Object.entries(ACTION_KEYS).map(([id, key]) => {
+    const b = el('button', id === cur ? 'active' : '', t(key));
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(id === cur));
+    b.addEventListener('click', () => { if (id !== cur) act('/appearance/theme', { action: id }); });
+    return b;
+  }));
+}
+
 function render() {
   if (!config) return;
   renderSets();
+  renderActionSwitch();
   const ch = config.config.characters;
   const types = [...new Set([...(config.types || []), ...liveTypes, ...Object.keys(ch.byType)])].sort();
   if (types.length) {
@@ -222,7 +240,7 @@ function render() {
 // files) and pose (the file name). "Lưu bộ" sends them one request each into a staging folder the
 // catalog never lists, then commits: the set appears whole or not at all, and a tab closed midway
 // leaves the old set as it was.
-const POSES = ['idle', 'back', 'think', 'talk', 'cheer0', 'cheer1', ...Array.from({ length: 8 }, (_, i) => `walk${i}`)];
+const POSES = ['idle', 'back', 'think', 'talk', 'interact', 'cheer0', 'cheer1', ...Array.from({ length: 8 }, (_, i) => `walk${i}`)];
 const PACK_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;   // lib/appearance.js userPackNameOk
 const DEVICE_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
 const CHAR_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
@@ -241,6 +259,7 @@ function poseMap(present) {
   const out = {};
   for (const p of POSES) {
     if (present.has(p)) out[p] = p;
+    else if (p === 'interact') out[p] = present.has('talk') ? 'talk' : 'idle';
     else if (p.startsWith('walk')) out[p] = present.has('walk0') ? 'walk0' : 'idle';
     else out[p] = 'idle';
   }
@@ -420,14 +439,20 @@ showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'charac
 
 // ---------- "Văn phòng" tab ----------
 const PRESET_KEYS = { default: 'AgentOffice.Appearance.Office.Preset.Default', light: 'AgentOffice.Appearance.Office.Preset.Light',
-  night: 'AgentOffice.Appearance.Office.Preset.Night', kiemhiep: 'AgentOffice.Appearance.Office.Preset.Kiemhiep' };
+  night: 'AgentOffice.Appearance.Office.Preset.Night', kiemhiep: 'AgentOffice.Appearance.Office.Preset.Kiemhiep',
+  tienhiep: 'AgentOffice.Appearance.Office.Preset.Tienhiep', dragonball: 'AgentOffice.Appearance.Office.Preset.Dragonball',
+  lf2: 'AgentOffice.Appearance.Office.Preset.Lf2', remix: 'AgentOffice.Appearance.Office.Preset.Remix' };
 const FLOOR_KEYS = { plain: 'AgentOffice.Appearance.Office.Floor.Plain', tile: 'AgentOffice.Appearance.Office.Floor.Tile',
   wood: 'AgentOffice.Appearance.Office.Floor.Wood', check: 'AgentOffice.Appearance.Office.Floor.Check',
   stone: 'AgentOffice.Appearance.Office.Floor.Stone' };
 // Packs that ship with the code (lib/appearance.js BUILTIN_IDS), by id.
-const BUILTIN_PACK_KEYS = { kiemhiep: 'AgentOffice.Appearance.Pack.Builtin.Kiemhiep' };
+const BUILTIN_PACK_KEYS = { kiemhiep: 'AgentOffice.Appearance.Pack.Builtin.Kiemhiep',
+  tienhiep: 'AgentOffice.Appearance.Pack.Builtin.Tienhiep', dragonball: 'AgentOffice.Appearance.Pack.Builtin.Dragonball',
+  lf2: 'AgentOffice.Appearance.Pack.Builtin.Lf2', remix: 'AgentOffice.Appearance.Pack.Builtin.Remix' };
 // Theme bundles (lib/appearance.js BUNDLES): the whole office look in one switch.
-const BUNDLE_KEYS = { default: 'AgentOffice.Appearance.Bundle.Default', kiemhiep: 'AgentOffice.Appearance.Bundle.Kiemhiep' };
+const BUNDLE_KEYS = { default: 'AgentOffice.Appearance.Bundle.Default', kiemhiep: 'AgentOffice.Appearance.Bundle.Kiemhiep',
+  tienhiep: 'AgentOffice.Appearance.Bundle.Tienhiep', dragonball: 'AgentOffice.Appearance.Bundle.Dragonball',
+  lf2: 'AgentOffice.Appearance.Bundle.Lf2', remix: 'AgentOffice.Appearance.Bundle.Remix' };
 const VAR_KEYS = { '--bg': 'AgentOffice.Appearance.Office.Var.Bg', '--low': 'AgentOffice.Appearance.Office.Var.Low',
   '--surface': 'AgentOffice.Appearance.Office.Var.Surface', '--high': 'AgentOffice.Appearance.Office.Var.High',
   '--primary': 'AgentOffice.Appearance.Office.Var.Primary', '--primary-box': 'AgentOffice.Appearance.Office.Var.PrimaryBox',

@@ -58,9 +58,53 @@
   --err-text: #87170D; --ok-text: #1C5235; --hover: #DACAA6; --term-bg: #FBF5E6;
 }
 :root.theme-kiemhiep .btn:disabled, :root.theme-kiemhiep .icon-btn.send:disabled { opacity: .6; }
+/* Xianxia: celestial jade parchment, deep ink-jade text, jade primary and dark pine borders. */
+:root.theme-tienhiep {
+  --bg: #EDF4F1; --lowest: #F8FCFA; --low: #E4EFEA; --surface: #DBE9E3; --high: #D1E2DB; --highest: #C9DDD5;
+  --text: #152822; --muted: #2F4F44; --outline: #3A594E; --line: #AFC8BE;
+  --primary: #165E4D; --primary-box: #165E4D; --on-primary-box: #F4FBF8; --t-violet: #5B2E7A;
+  --wood: #9AB8AC; --floor: #96ADA4; --wall: #2A453C; --ink: #152822;
+  --t-blue: #0E4F7A; --t-orange: #7A3E05; --t-green: #145B3E; --t-gray: #3B4E49; --t-red: #8F1D18;
+  --err-text: #8A1813; --ok-text: #145B3E; --hover: #D1E2DB; --term-bg: #F8FCFA;
+}
+:root.theme-tienhiep .btn:disabled, :root.theme-tienhiep .icon-btn.send:disabled { opacity: .6; }
+/* Capsule Corp / Kame: crisp sky-cream surfaces, deep navy text, Kame orange-red and Capsule blue. */
+:root.theme-dragonball {
+  --bg: #F2F6FA; --lowest: #FAFCFF; --low: #E9F0F7; --surface: #E0E9F2; --high: #D6E1EC; --highest: #CEDAE6;
+  --text: #142030; --muted: #34485E; --outline: #40546B; --line: #B3C4D6;
+  --primary: #9E3106; --primary-box: #B83B0A; --on-primary-box: #FFF8F2; --t-violet: #5B328A;
+  --wood: #A8BACD; --floor: #A7B8CA; --wall: #2C3E50; --ink: #142030;
+  --t-blue: #0B5FA5; --t-orange: #853F04; --t-green: #135E3D; --t-gray: #415163; --t-red: #9E1B1B;
+  --err-text: #991818; --ok-text: #135E3D; --hover: #D6E1EC; --term-bg: #FAFCFF;
+}
+:root.theme-dragonball .btn:disabled, :root.theme-dragonball .icon-btn.send:disabled { opacity: .6; }
+/* Coliseum / Retro Fighting Arena: dark slate stone, golden-amber primary and crimson action buttons. */
+:root.theme-lf2 {
+  --bg: #181A22; --lowest: #111319; --low: #1F222C; --surface: #252935; --high: #2F3443; --highest: #393E4F;
+  --text: #ECEFF7; --muted: #C5CCDE; --outline: #A6B0C7; --line: #4C5368;
+  --primary: #F6C453; --primary-box: #B91C1C; --on-primary-box: #FFF5F5; --t-violet: #CEB8FF;
+  --wood: #3A342B; --floor: #252A38; --wall: #0D1017; --ink: #141720;
+  --t-blue: #7DD3FC; --t-orange: #FBBF24; --t-green: #6EE7B7; --t-gray: #BAC4D6; --t-red: #FFA1A1;
+  --err-text: #FFB4B4; --ok-text: #86EFAC; --hover: #393E4F; --term-bg: #0E1016;
+}
+/* TFT Remix Rumble Concert Stage: midnight-indigo stage, neon-white text, magenta and electric purple. */
+:root.theme-remix {
+  --bg: #110D1D; --lowest: #0B0814; --low: #181329; --surface: #201936; --high: #2A2142; --highest: #342A4F;
+  --text: #F1ECFF; --muted: #CBBFE8; --outline: #ADA0D1; --line: #4D3F73;
+  --primary: #F472B6; --primary-box: #7C3AED; --on-primary-box: #FFFFFF; --t-violet: #D8B4FE;
+  --wood: #31254A; --floor: #1E1733; --wall: #090612; --ink: #110D1D;
+  --t-blue: #67E8F9; --t-orange: #FCD34D; --t-green: #6EE7B7; --t-gray: #C0B6D9; --t-red: #FDA4AF;
+  --err-text: #FECDD3; --ok-text: #86EFAC; --hover: #342A4F; --term-bg: #090612;
+}
 :root.theme-night .room { filter: brightness(.78) saturate(.8); }
 :root.theme-night .room.dept { filter: brightness(.7) saturate(.45); }
 :root.theme-night .room.dept.taken { filter: brightness(.82) saturate(.8); }
+:root.theme-lf2 .room { filter: brightness(.82) saturate(.88); }
+:root.theme-lf2 .room.dept { filter: brightness(.74) saturate(.55); }
+:root.theme-lf2 .room.dept.taken { filter: brightness(.86) saturate(.9); }
+:root.theme-remix .room { filter: brightness(.82) saturate(.9); }
+:root.theme-remix .room.dept { filter: brightness(.74) saturate(.58); }
+:root.theme-remix .room.dept.taken { filter: brightness(.86) saturate(.92); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
@@ -242,7 +286,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .center { min-width: 0; min-height: 0; overflow: auto; padding: 12px; background: var(--lowest); display: flex; justify-content: center; align-items: flex-start; }
 #stage { flex: none; position: relative; }
 #office {
-  position: absolute; left: 0; top: 0; width: 1060px; height: 1056px; overflow: hidden;
+  position: absolute; left: 0; top: 0; width: 1376px; height: 1376px; overflow: hidden;
   transform-origin: 0 0; border-radius: 16px; background-color: var(--floor);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45), inset 0 0 0 1px var(--line);
 }
@@ -360,8 +404,77 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 .walking .sprite { animation: bob .3s infinite; }
 @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
-.person[data-tone="violet"]:not(.walking):not(.sit) .sprite { animation: jump 1.2s infinite; }
+.person[data-tone="violet"]:not(.walking):not(.sit):not(.ko) .sprite { animation: jump 1.2s infinite; }
 @keyframes jump { 0%, 60%, 100% { transform: translateY(0); } 75% { transform: translateY(-6px); } }
+/* Perform & combat modes: stand up at full height with legs visible and animate through moves. */
+.arena-mode #furniture .chair { opacity: .12; transition: opacity .3s; }
+.person.performing .sprite { height: 56px; overflow: visible; }
+.person.performing::after { display: block; }
+.person.performing .pill { bottom: calc(100% + 2px); }
+.person.performing .tag { top: 54px; }
+.person.performing .wfbar { top: 72px; }
+.person.performing .sprite img { transition: transform .15s ease-out, filter .12s ease-out; transform: translateY(0); }
+.person.performing[data-move="ready"] .sprite img { transform: translateY(0); }
+.person.performing[data-move="face-l"] .sprite img { transform: scaleX(-1); }
+.person.performing[data-move="sway-r"] .sprite img { transform: translate(2px, -1px) rotate(3deg); }
+.person.performing[data-move="dash-r"] .sprite img { transform: translate(16px, -3px) rotate(6deg); }
+.person.performing[data-move="dash-l"] .sprite img { transform: scaleX(-1) translate(16px, -3px) rotate(6deg); }
+.person.performing[data-move="strike-r"] .sprite img { transform: translate(10px, -2px) rotate(5deg) scale(1.06); }
+.person.performing[data-move="strike-l"] .sprite img { transform: scaleX(-1) translate(10px, -2px) rotate(5deg) scale(1.06); }
+.person.performing[data-move="hit-r"] .sprite img {
+  transform: scaleX(-1) translate(-12px, -3px) rotate(-10deg);
+  filter: brightness(1.55) drop-shadow(0 0 6px rgba(255, 210, 80, .85));
+}
+.person.performing[data-move="hit-l"] .sprite img {
+  transform: translate(-12px, -3px) rotate(-10deg);
+  filter: brightness(1.55) drop-shadow(0 0 6px rgba(255, 210, 80, .85));
+}
+.person.performing[data-move="rise"] .sprite img { transform: translateY(-4px) scale(1.03); }
+.person.performing[data-move="hop"] .sprite img { transform: translateY(-7px) rotate(-3deg); }
+.person.performing[data-move="hop-r"] .sprite img { transform: translateY(-9px) rotate(-4deg); }
+.person.performing[data-move="hop-l"] .sprite img { transform: scaleX(-1) translateY(-9px) rotate(-4deg); }
+.person.performing[data-move="step-r"] .sprite img { transform: translate(3px, -2px); }
+.person.performing[data-move="step-l"] .sprite img { transform: scaleX(-1) translate(3px, -2px); }
+.person .vfx {
+  position: absolute; top: 0; width: 76px; height: 57px;
+  background-repeat: no-repeat; background-size: 800% 100%;
+  pointer-events: none; z-index: 3;
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, .35));
+}
+.person.dueling .vfx { top: -6px; width: 96px; height: 72px; }
+.person .vfx.vfx-r { left: 26px; }
+.person .vfx.vfx-l { right: 26px; transform: scaleX(-1); }
+.person .vfx.vfx-angled {
+  left: 21px; top: 28px; margin-top: -39px; width: 104px; height: 78px;
+  transform-origin: 0% 50%;
+}
+/* Arena KO: topple onto the arena floor and gradually fade away in place. */
+.person.ko { pointer-events: none; animation: arena-ko-fade 3.2s ease-out forwards; }
+.person.ko .sprite { height: 56px; overflow: visible; }
+.person.ko::after { opacity: .25; }
+.person.ko .sprite img { animation: arena-ko-fall-r .42s ease-in forwards; }
+.person.ko.ko-left .sprite img { animation-name: arena-ko-fall-l; }
+.person.ko.ko-gone { opacity: 0; transition: opacity 1.2s ease-out; }
+@keyframes arena-ko-fall-r {
+  0%   { transform: translateY(0) rotate(0deg); filter: brightness(1.7); }
+  35%  { transform: translate(6px, -6px) rotate(32deg); filter: brightness(1.4); }
+  100% { transform: translate(10px, 14px) rotate(90deg); filter: grayscale(.85) brightness(.72); }
+}
+@keyframes arena-ko-fall-l {
+  0%   { transform: scaleX(-1) translateY(0) rotate(0deg); filter: brightness(1.7); }
+  35%  { transform: scaleX(-1) translate(6px, -6px) rotate(32deg); filter: brightness(1.4); }
+  100% { transform: scaleX(-1) translate(10px, 14px) rotate(90deg); filter: grayscale(.85) brightness(.72); }
+}
+@keyframes arena-ko-fade {
+  0%, 28% { opacity: 1; }
+  100%    { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .person.performing .sprite img { transition: none; transform: none; filter: none; }
+  .person.ko { animation: none; opacity: 0; transition: opacity .6s; }
+  .person.ko .sprite img { animation: none; transform: translateY(12px) rotate(90deg); filter: grayscale(.85); }
+  .person .vfx { filter: none; opacity: .85; }
+}
 .person.gone { opacity: 0; transition: opacity .5s; }
 
 @media (max-width: 1100px) {

@@ -171,7 +171,7 @@ test('a broken office-state.json starts empty; bad entries are dropped field by 
     good,
     { ...good, sessionKey: 'claude@local:s1' },         // not a session key
     { ...good, provider: 'evil' },
-    { ...good, sessionKey: 'claude:s2', sessionId: 's2', dept: 9, cwd: '\\\\server\\share', pid: -1 },
+    { ...good, sessionKey: 'claude:s2', sessionId: 's2', dept: 10, cwd: '\\\\server\\share', pid: -1 },
     { ...good, lastSeen: 'yesterday' },
   ] }));
   const s = loadOfficeState(file, quiet);

@@ -1,60 +1,73 @@
 'use strict';
 
 // =====================================================================
-// Layout (logical map is W x H; capacities match server.js)
-// Top row: hall + information room (intake-scheduler) + break room.
-// Below: 6 departments in a 3 x 2 grid. Each department: bookshelf /
-// whiteboard / server rack, a coordinator desk inside the dashed
-// "Điều phối" box, and 6 subagent desks.
-// Furniture is drawn with the SVG symbols defined in index.html.
+// Layout: 4 x 4 grid (logical map is W x H; capacities match server.js)
+// Center 2 x 2 (4 cells): Grand Hall / Arena (50 chairs).
+// Surrounding 12 cells: top-left INFO (intake-scheduler), top-right LOUNGE (4 sofas),
+// and 10 departments (dept0..dept9) encircling the Hall.
+// Furniture is drawn with the SVG symbols defined in index.html or active pack.
 // =====================================================================
-const W = 1060, H = 1056;
-const SPEED = 150;                  // px per second
-const HALL_SEATS = 50, LOUNGE_SEATS = 4, DEPARTMENTS = 6, DEPT_SEATS = 6;
+const PAD = 16, GAP = 16, CELL_W = 324, CELL_H = 324;
+const W = PAD * 2 + CELL_W * 4 + GAP * 3; // 1376
+const H = PAD * 2 + CELL_H * 4 + GAP * 3; // 1376
+const SPEED = 175;                        // px per second
+const HALL_SEATS = 50, LOUNGE_SEATS = 4, DEPARTMENTS = 10, DEPT_SEATS = 6;
 // Hall and department colours and names: public/office-theme.js (set on the appearance page).
 const LOUNGE_COLOR = '#E5C9B3', INFO_COLOR = '#CBD5E1';
 
-const HALL = { x: 16, y: 16, w: 520, h: 320 };
-const INFO = { x: 552, y: 16, w: 268, h: 320 };
-const LOUNGE = { x: 836, y: 16, w: 208, h: 320 };
-const DEPT_W = 332, DEPT_H = 336;
-const GAP_TOP = HALL.y + HALL.h + 8; // walkway between the top row and the first department row
-const DEPT_TOP = GAP_TOP + 8;       // first department row
-const GAP_MID = DEPT_TOP + DEPT_H + 8; // walkway between the two department rows
-const DOOR = { x: W - 4, y: GAP_TOP };
-const VERTICAL_GAPS = [356, 704];   // walkways between department columns
+const cellX = c => PAD + c * (CELL_W + GAP);
+const cellY = r => PAD + r * (CELL_H + GAP);
 
-// 10 x 5 chairs, spread over the whole hall below its title (48 px apart, rows 50 px apart).
-const hallChair = s => ({ x: HALL.x + 44 + (s % 10) * 48, y: HALL.y + 96 + Math.floor(s / 10) * 50 });
+const INFO = { x: cellX(0), y: cellY(0), w: CELL_W, h: CELL_H };
+const LOUNGE = { x: cellX(3), y: cellY(0), w: CELL_W, h: CELL_H };
+const HALL = { x: cellX(1), y: cellY(1), w: CELL_W * 2 + GAP, h: CELL_H * 2 + GAP };
+
+// Inner ring walkways encircling the 2 x 2 central Hall (every outer room touches one edge).
+const RING_L = cellX(1) - GAP / 2;
+const RING_R = cellX(3) - GAP / 2;
+const RING_T = cellY(1) - GAP / 2;
+const RING_B = cellY(3) - GAP / 2;
+const DOOR = { x: W - 4, y: RING_T };
+
+// 10 surrounding department cells around the 2 x 2 Hall.
+const DEPT_CELLS = [
+  [1, 0], [2, 0],
+  [0, 1], [3, 1],
+  [0, 2], [3, 2],
+  [0, 3], [1, 3], [2, 3], [3, 3],
+];
+
+// 10 x 5 chairs, spread cleanly across the 2 x 2 central Hall below its title/stage.
+const hallChair = s => ({ x: HALL.x + 62 + (s % 10) * 60, y: HALL.y + 118 + Math.floor(s / 10) * 116 });
 const SOFAS = [
-  { x: LOUNGE.x + 56, y: LOUNGE.y + 110 }, { x: LOUNGE.x + 152, y: LOUNGE.y + 110 },
-  { x: LOUNGE.x + 56, y: LOUNGE.y + 250 }, { x: LOUNGE.x + 152, y: LOUNGE.y + 250 },
+  { x: LOUNGE.x + 88, y: LOUNGE.y + 112 }, { x: LOUNGE.x + 236, y: LOUNGE.y + 112 },
+  { x: LOUNGE.x + 88, y: LOUNGE.y + 248 }, { x: LOUNGE.x + 236, y: LOUNGE.y + 248 },
 ];
 // Information room: four intake channels and the intake-scheduler desk.
 const SCHED_ID = 'intake-scheduler';
 const CHANNELS = [['hook', 'Hook'], ['jira', 'Jira'], ['gchat', 'GChat'], ['gitlab', 'GitLab']];
-const INFO_DESK = { x: INFO.x + INFO.w / 2, y: INFO.y + 175 };
+const INFO_DESK = { x: INFO.x + INFO.w / 2, y: INFO.y + 178 };
 
 function deptRect(k) {
-  return { x: 16 + (k % 3) * (DEPT_W + 16), y: DEPT_TOP + Math.floor(k / 3) * (DEPT_H + 16), w: DEPT_W, h: DEPT_H };
+  const [col, row] = DEPT_CELLS[k];
+  return { x: cellX(col), y: cellY(row), w: CELL_W, h: CELL_H };
 }
 function deptParts(k) {
   const r = deptRect(k);
   const cx = r.x + r.w / 2;
   return {
     room: r,
-    shelf: { x: cx - 96, y: r.y + 36, w: 44, h: 31 },
-    board: { x: cx - 22, y: r.y + 36, w: 44, h: 31 },
-    rack: { x: cx + 52, y: r.y + 36, w: 40, h: 31 },
-    coordBox: { x: r.x + 12, y: r.y + 80, w: r.w - 24, h: 96 },
-    coordDesk: { x: cx, y: r.y + 124 },
-    desk: s => ({ x: cx + ((s % 3) - 1) * 96, y: r.y + 220 + Math.floor(s / 3) * 66 }),
-    boardSpot: s => ({ x: cx + ((s % 3) - 1) * 26, y: r.y + 80 }),
+    shelf: { x: cx - 94, y: r.y + 34, w: 44, h: 30 },
+    board: { x: cx - 22, y: r.y + 34, w: 44, h: 30 },
+    rack: { x: cx + 50, y: r.y + 34, w: 40, h: 30 },
+    coordBox: { x: r.x + 12, y: r.y + 76, w: r.w - 24, h: 90 },
+    coordDesk: { x: cx, y: r.y + 118 },
+    desk: s => ({ x: cx + ((s % 3) - 1) * 94, y: r.y + 212 + Math.floor(s / 3) * 64 }),
+    boardSpot: s => ({ x: cx + ((s % 3) - 1) * 26, y: r.y + 76 }),
   };
 }
 const DEPT = Array.from({ length: DEPARTMENTS }, (_, k) => deptParts(k));
 const deptIndex = room => (room && room.startsWith('dept') ? Number(room.slice(4)) : null);
-const gapFor = room => (deptIndex(room) !== null && deptIndex(room) >= 3 ? GAP_MID : GAP_TOP);
 
 // Where an agent should be: room, point and pose ('desk' | 'hall' | 'sofa' seated, or 'stand').
 function targetOf(a, loungeSeat) {
@@ -347,7 +360,7 @@ const hallEl = box(roomsEl, 'room hall', HALL,
   '<div class="room-head"><span class="room-title">🏟 <span class="room-name"></span> <small></small></span></div>');
 hallEl.querySelector('small').textContent = t('AgentOffice.Map.Seats', { n: HALL_SEATS });
 roomEls.set('hall', hallEl);
-box(furnEl, 'stage', { x: HALL.x + HALL.w - 236, y: HALL.y + 10, w: 220, h: 24 }, esc(t('AgentOffice.Map.Stage')));
+box(furnEl, 'stage', { x: HALL.x + HALL.w - 256, y: HALL.y + 10, w: 240, h: 24 }, esc(t('AgentOffice.Map.Stage')));
 for (let s = 0; s < HALL_SEATS; s++) {
   const c = hallChair(s);
   seatEls.set(`hall:${s}`, sym('chair', 'chair-aud', { x: c.x - 12, y: c.y - 14, w: 24, h: 22 }));
@@ -360,10 +373,10 @@ infoEl.style.setProperty('--room', INFO_COLOR);
 roomEls.set('info', infoEl);
 const infoBadge = infoEl.querySelector('.room-badge');
 const chanEls = new Map(CHANNELS.map(([key, label], i) =>
-  [key, box(furnEl, 'chan', { x: INFO.x + 12 + i * 62, y: INFO.y + 44, w: 58, h: 22 }, `<i class="dot gray"></i><span>${label}</span>`)]));
-box(furnEl, 'coord-box', { x: INFO.x + 12, y: INFO.y + 80, w: INFO.w - 24, h: 168 }, `<span>${esc(t('AgentOffice.Map.IntakeDesk'))}</span>`);
-sym('rack', 'prop-server', { x: INFO.x + 26, y: INFO.y + 158, w: 40, h: 31 });
-sym('board', 'prop-whiteboard', { x: INFO.x + INFO.w - 70, y: INFO.y + 158, w: 44, h: 31 });
+  [key, box(furnEl, 'chan', { x: INFO.x + 14 + i * 75, y: INFO.y + 42, w: 71, h: 22 }, `<i class="dot gray"></i><span>${label}</span>`)]));
+box(furnEl, 'coord-box', { x: INFO.x + 12, y: INFO.y + 78, w: INFO.w - 24, h: 172 }, `<span>${esc(t('AgentOffice.Map.IntakeDesk'))}</span>`);
+sym('rack', 'prop-server', { x: INFO.x + 28, y: INFO.y + 160, w: 40, h: 31 });
+sym('board', 'prop-whiteboard', { x: INFO.x + INFO.w - 72, y: INFO.y + 160, w: 44, h: 31 });
 sym('desk lead', 'desk-coord', { x: INFO_DESK.x - 32, y: INFO_DESK.y - 25, w: 64, h: 50 });
 const infoFoot = box(furnEl, 'info-foot', { x: INFO.x + 12, y: INFO.y + INFO.h - 34, w: INFO.w - 24, h: 20 });
 
@@ -425,7 +438,7 @@ peopleEl.append(schedEl, ...bubbleEls);
 // =====================================================================
 const COORD_CHARS = ['malePerson', 'femalePerson'];
 const SUB_CHARS = ['maleAdventurer', 'femaleAdventurer', 'zombie', 'malePerson', 'femalePerson'];
-const POSES = ['idle', 'back', 'think', 'talk', 'cheer0', 'cheer1', ...Array.from({ length: 8 }, (_, i) => `walk${i}`)];
+const POSES = ['idle', 'back', 'think', 'talk', 'interact', 'cheer0', 'cheer1', ...Array.from({ length: 8 }, (_, i) => `walk${i}`)];
 const EMOTES = ['dots1', 'dots2', 'dots3', 'idea', 'star', 'sleeps', 'cloud', 'exclamation'];
 
 function hashOf(text) {
@@ -447,10 +460,9 @@ const shownSet = () => (lastAppearance && typeof lastAppearance.characterSet ===
 function charOf(a) {
   const assign = lastAppearance && lastAppearance.assign;
   if (assign && a.id && Object.hasOwn(assign, a.id) && typeof assign[a.id] === 'string') return assign[a.id];
-  if (isOtherCli(a)) return 'robot';
   if (a.kind === 'claude') return COORD_CHARS[hashOf(a.sessionId) % COORD_CHARS.length];
-  if (a.type === 'workflow-subagent' || a.external) return 'robot'; // workflow agents, Gemini/agy CLI calls
-  return SUB_CHARS[hashOf(a.type) % SUB_CHARS.length];
+  if (a.type === 'workflow-subagent') return 'robot';
+  return SUB_CHARS[hashOf(a.id || a.type) % SUB_CHARS.length];
 }
 const schedChar = () => (lastAppearance && typeof lastAppearance.scheduler === 'string' ? lastAppearance.scheduler : 'robot');
 // Always a URL that loads: the shown set's (versioned) URL, a file of the default set, or the
@@ -461,6 +473,10 @@ function spriteUrl(ch, pose) {
   if (e && e.valid && e.urls && typeof e.urls[p] === 'string') return e.urls[p];
   if (!e && shownSet() === DEFAULT_SET && BUILTIN_CHARS.has(ch)) return `/assets/characters/${ch}/${p}.png`;
   return `/assets/characters/robot/${p}.png`;
+}
+function vfxUrl(ch) {
+  const e = charPacks && charPacksSet === shownSet() && Object.hasOwn(charPacks, ch) ? charPacks[ch] : null;
+  return e && e.valid && typeof e.vfx === 'string' ? e.vfx : null;
 }
 // Always a URL that loads: the emote pack's image when the pack in use has the name, else the built-in one.
 let emoteUrls = null; // name -> versioned URL of the emote pack in use; null: the built-in emotes
@@ -482,7 +498,11 @@ function preloadWorn() {
   worn.add(schedChar());
   const sel = selectedId && (state.agents || []).find(a => a.id === selectedId);
   if (sel) worn.add(charOf(sel));
-  for (const ch of worn) for (const p of POSES) preload(spriteUrl(ch, p));
+  for (const ch of worn) {
+    for (const p of POSES) preload(spriteUrl(ch, p));
+    const vfx = vfxUrl(ch);
+    if (vfx) preload(vfx);
+  }
 }
 // Called with every snapshot. A new rev means the config or the catalog changed: apply the theme at
 // once, fetch the catalog (page token), then redraw every sprite, furniture piece and emote since
@@ -494,6 +514,7 @@ function takeAppearance(s) {
   packsRev = rev;
   applyOfficeTheme(lastAppearance.theme);
   applyOfficeFloor($('office'), lastAppearance.theme);
+  $('office').classList.toggle('arena-mode', actionMode() === 'arena');
   loadPacks(rev).catch(() => { setTimeout(() => { if (packsRev === rev) packsRev = null; }, 10000); }); // retried with a later snapshot
 }
 function loadPacks(rev) {
@@ -507,7 +528,7 @@ function loadPacks(rev) {
     charPacksSet = want;
     preloadWorn();
     takeThemePacks(r.packs || []);
-    for (const p of people.values()) { p.pose = null; setPose(p, 'idle'); }
+    for (const p of people.values()) { p.pose = null; p.vfxSrc = null; setPose(p, 'idle'); }
     renderCharDialog();
     scheduleRender();
   });
@@ -540,6 +561,7 @@ function createPerson(a) {
   el.innerHTML = `
     <div class="pill"><img alt=""><span></span></div>
     <div class="sprite"><img alt=""></div>
+    <div class="vfx" hidden></div>
     <div class="tag"><i class="dot"></i><span class="name"></span></div>
     <div class="wfbar" hidden><i></i></div>`;
   el.addEventListener('click', () => select(a.id));
@@ -547,9 +569,10 @@ function createPerson(a) {
   // Subagents enter through the door; coordinators appear in their seat area.
   const start = a.kind === 'subagent' ? DOOR : targetOf(a);
   const p = {
-    el, sprite: el.querySelector('.sprite img'), pill: el.querySelector('.pill'),
+    el, sprite: el.querySelector('.sprite img'), vfxEl: el.querySelector('.vfx'), vfxSrc: null,
+    pill: el.querySelector('.pill'),
     pillImg: el.querySelector('.pill img'), pillText: el.querySelector('.pill span'),
-    char: charOf(a), pose: null, emote: undefined, agent: a, state: null,
+    char: charOf(a), pose: null, emote: undefined, agent: a, state: null, combat: null, brawl: null,
     x: start.x, y: start.y, room: a.kind === 'subagent' ? 'corridor' : start.room, walk: 0,
   };
   setPose(p, 'idle');
@@ -602,32 +625,404 @@ function walkPath(p, points, onArrive) {
   step(0);
 }
 
-// Changing rooms goes along the walkways between rooms.
+// Changing rooms goes along the inner ring walkways encircling the 2 x 2 central Hall.
+function roomEdge(room) {
+  if (room === 'corridor' || room === 'info' || room === 'lounge') return 'T';
+  if (room === 'hall') return 'H';
+  const k = deptIndex(room);
+  if (k === null || !DEPT_CELLS[k]) return 'T';
+  const [col, row] = DEPT_CELLS[k];
+  if (row === 0) return 'T';
+  if (row === 3) return 'B';
+  return col === 0 ? 'L' : 'R';
+}
+function portalOn(side, pt) {
+  if (side === 'T') return { side, x: pt.x, y: RING_T };
+  if (side === 'B') return { side, x: pt.x, y: RING_B };
+  if (side === 'L') return { side, x: RING_L, y: pt.y };
+  return { side: 'R', x: RING_R, y: pt.y };
+}
+function ringCorner(a, b) {
+  const x = (a === 'L' || b === 'L') ? RING_L : RING_R;
+  const y = (a === 'T' || b === 'T') ? RING_T : RING_B;
+  return { x, y };
+}
 function route(p, toRoom, t) {
   if (p.room === toRoom) return [t];
-  const from = p.room === 'corridor' ? GAP_TOP : gapFor(p.room);
-  const to = gapFor(toRoom);
-  if (from === to) return [{ x: p.x, y: from }, { x: t.x, y: to }, t];
-  const gx = VERTICAL_GAPS.reduce((best, g) => (Math.abs(g - t.x) < Math.abs(best - t.x) ? g : best));
-  return [{ x: p.x, y: from }, { x: gx, y: from }, { x: gx, y: to }, { x: t.x, y: to }, t];
+  let e1 = roomEdge(p.room);
+  let e2 = roomEdge(toRoom);
+  if (e1 === 'H') e1 = e2 === 'H' ? 'T' : e2;
+  if (e2 === 'H') e2 = e1;
+  const a = portalOn(e1, p);
+  const b = portalOn(e2, t);
+  if (e1 === e2) return [a, b, t];
+  const opp = (e1 === 'T' && e2 === 'B') || (e1 === 'B' && e2 === 'T') || (e1 === 'L' && e2 === 'R') || (e1 === 'R' && e2 === 'L');
+  if (!opp) return [a, ringCorner(e1, e2), b, t];
+  const via = (e1 === 'T' || e1 === 'B') ? ['L', 'R'] : ['T', 'B'];
+  const pathVia = s => [a, ringCorner(e1, s), ringCorner(s, e2), b, t];
+  const len = pts => pts.reduce((acc, cur, i) => (i ? acc + Math.hypot(cur.x - pts[i - 1].x, cur.y - pts[i - 1].y) : 0), 0);
+  const p0 = pathVia(via[0]), p1 = pathVia(via[1]);
+  return len(p0) <= len(p1) ? p0 : p1;
 }
 
-// One clock drives every sprite frame and emote.
+// Working action mode from appearance config ('working' | 'perform' | 'sparring' | 'arena').
+const ACTION_MODES = new Set(['working', 'perform', 'sparring', 'arena']);
+const actionMode = () => {
+  const m = lastAppearance && lastAppearance.theme && lastAppearance.theme.action;
+  return ACTION_MODES.has(m) ? m : 'working';
+};
+// Martial-arts / dance choreography when actionMode() === 'perform' (or solo fighter in combat).
+// 48-tick (4.8 s) cycle at 10 fps so 8-frame skill VFX plays cleanly during strike-r and strike-l;
+// per-agent hash offset keeps characters out of lockstep.
+const PERFORM_TICKS = 48;
+const PERFORM_SEQ = Array.from({ length: PERFORM_TICKS }, (_, t) => {
+  if (t < 4) return { pose: 'idle', move: 'ready' };
+  if (t < 8) return { pose: 'talk', move: 'sway-r' };
+  if (t < 16) return { pose: 'interact', move: 'strike-r', vfxDir: 'r', vfxFrame: t - 8 };
+  if (t < 20) return { pose: 'cheer0', move: 'rise' };
+  if (t < 24) return { pose: 'walk2', move: 'step-r' };
+  if (t < 32) return { pose: 'interact', move: 'strike-l', vfxDir: 'l', vfxFrame: t - 24 };
+  if (t < 36) return { pose: 'cheer1', move: 'hop' };
+  if (t < 40) return { pose: 'walk5', move: 'step-l' };
+  return { pose: 'think', move: 'ready' };
+});
+
+// Synchronized 1v1 duel exchange (48 ticks = 4.8 s):
+// Left strikes -> right knockback -> right counter-strikes -> left knockback -> simultaneous VFX clash!
+const DUEL_LEFT = Array.from({ length: PERFORM_TICKS }, (_, t) => {
+  if (t < 4) return { pose: 'idle', move: 'ready' };
+  if (t < 8) return { pose: 'walk2', move: 'dash-r' };
+  if (t < 16) return { pose: 'interact', move: 'strike-r', vfxDir: 'r', vfxFrame: t - 8 };
+  if (t < 20) return { pose: 'walk5', move: 'ready' };
+  if (t < 27) return { pose: 'idle', move: 'ready' };
+  if (t < 32) return { pose: 'talk', move: 'hit-l' };
+  if (t < 40) return { pose: 'interact', move: 'strike-r', vfxDir: 'r', vfxFrame: t - 32 };
+  if (t < 44) return { pose: 'cheer1', move: 'hop-r' };
+  return { pose: 'think', move: 'ready' };
+});
+const DUEL_RIGHT = Array.from({ length: PERFORM_TICKS }, (_, t) => {
+  if (t < 11) return { pose: 'idle', move: 'face-l' };
+  if (t < 16) return { pose: 'talk', move: 'hit-r' };
+  if (t < 20) return { pose: 'cheer1', move: 'hop-l' };
+  if (t < 24) return { pose: 'walk2', move: 'dash-l' };
+  if (t < 32) return { pose: 'interact', move: 'strike-l', vfxDir: 'l', vfxFrame: t - 24 };
+  if (t < 40) return { pose: 'interact', move: 'strike-l', vfxDir: 'l', vfxFrame: t - 32 };
+  if (t < 44) return { pose: 'cheer1', move: 'hop-l' };
+  return { pose: 'think', move: 'face-l' };
+});
+
+// Compute combat positions for 'sparring' (room 1v1) and initial arena entry for 'arena' (chaotic brawl).
+function combatPlan(agents, mode) {
+  const plan = new Map();
+  if (mode !== 'sparring' && mode !== 'arena') return plan;
+  const fighters = agents.filter(a => a.status === 'working').sort((a, b) => a.id.localeCompare(b.id));
+  if (!fighters.length) return plan;
+
+  const assignPairs = (list, room, rings, spread) => {
+    for (let i = 0; i < list.length; i += 2) {
+      const ring = rings[Math.floor(i / 2) % rings.length];
+      const a = list[i], b = list[i + 1];
+      if (b) {
+        const phase = hashOf(`${a.id}:${b.id}`) % PERFORM_TICKS;
+        plan.set(a.id, { room, x: ring.x - spread, y: ring.y, pose: 'stand', side: 'left', phase });
+        plan.set(b.id, { room, x: ring.x + spread, y: ring.y, pose: 'stand', side: 'right', phase });
+      } else {
+        plan.set(a.id, { room, x: ring.x, y: ring.y, pose: 'stand', side: 'solo', phase: hashOf(a.id) % PERFORM_TICKS });
+      }
+    }
+  };
+
+  if (mode === 'arena') {
+    // Entry points scattered around the 2 x 2 central Hall; once inside, the chaotic brawl engine steers freely.
+    const padX = 76, padY = 86;
+    const spanX = HALL.w - padX * 2, spanY = HALL.h - padY - 56;
+    for (const a of fighters) {
+      const h = hashOf(a.id);
+      const rx = ((h % 97) / 96);
+      const ry = (((h >>> 7) % 89) / 88);
+      plan.set(a.id, {
+        room: 'hall',
+        x: Math.round(HALL.x + padX + rx * spanX),
+        y: Math.round(HALL.y + padY + ry * spanY),
+        pose: 'stand',
+        side: 'brawl',
+        phase: h % PERFORM_TICKS,
+      });
+    }
+    return plan;
+  }
+
+  // 'sparring': duel in the open floor of each department (or hall).
+  const byRoom = new Map();
+  for (const a of fighters) {
+    const key = deptIndex(a.room) !== null ? a.room : 'hall';
+    if (!byRoom.has(key)) byRoom.set(key, []);
+    byRoom.get(key).push(a);
+  }
+  for (const [room, list] of byRoom) {
+    const k = deptIndex(room);
+    if (k !== null) {
+      const r = DEPT[k].room;
+      const cx = r.x + r.w / 2;
+      assignPairs(list, room, [
+        { x: cx, y: r.y + 180 },
+        { x: cx, y: r.y + 248 },
+        { x: cx, y: r.y + 304 },
+      ], 56);
+    } else {
+      assignPairs(list, 'hall', [
+        { x: HALL.x + 174, y: HALL.y + 180 }, { x: HALL.x + 490, y: HALL.y + 180 },
+        { x: HALL.x + 174, y: HALL.y + 340 }, { x: HALL.x + 490, y: HALL.y + 340 },
+        { x: HALL.x + 174, y: HALL.y + 500 }, { x: HALL.x + 490, y: HALL.y + 500 },
+      ], 62);
+    }
+  }
+  return plan;
+}
+
+// ---------- Free-for-all chaotic Arena brawl engine (10 fps) ----------
+const ARENA_X0 = HALL.x + 48, ARENA_X1 = HALL.x + HALL.w - 48;
+const ARENA_Y0 = HALL.y + 76, ARENA_Y1 = HALL.y + HALL.h - 42;
+const clampArenaX = x => Math.max(ARENA_X0, Math.min(ARENA_X1, x));
+const clampArenaY = y => Math.max(ARENA_Y0, Math.min(ARENA_Y1, y));
+const randArenaPt = () => ({
+  x: ARENA_X0 + Math.random() * (ARENA_X1 - ARENA_X0),
+  y: ARENA_Y0 + Math.random() * (ARENA_Y1 - ARENA_Y0),
+});
+
+function showAngledVfx(p, angle, vfxFrame) {
+  const vfx = vfxUrl(p.char);
+  if (!vfx) { if (!p.vfxEl.hidden) p.vfxEl.hidden = true; return; }
+  if (p.vfxSrc !== vfx) {
+    p.vfxSrc = vfx;
+    p.vfxEl.style.backgroundImage = `url("${vfx}")`;
+  }
+  p.vfxEl.classList.remove('vfx-r', 'vfx-l');
+  p.vfxEl.classList.add('vfx-angled');
+  const flipY = Math.abs(angle) > Math.PI / 2 ? ' scaleY(-1)' : '';
+  p.vfxEl.style.transform = `rotate(${angle.toFixed(3)}rad)${flipY}`;
+  p.vfxEl.style.backgroundPosition = `${(vfxFrame / 7) * 100}% 0`;
+  p.vfxEl.hidden = false;
+}
+
+function clearVfx(p) {
+  if (!p.vfxEl.hidden) p.vfxEl.hidden = true;
+  if (p.vfxEl.classList.contains('vfx-angled')) {
+    p.vfxEl.classList.remove('vfx-angled');
+    p.vfxEl.style.transform = '';
+  }
+}
+
+function stepArenaBrawl(fighters) {
+  const byId = new Map(fighters.map(p => [p.agent.id, p]));
+  const pickOpponent = me => {
+    const others = fighters.filter(o => o !== me);
+    if (!others.length) return null;
+    // Mix between nearest skirmish (60%) and random cross-arena target (40%) for chaotic diagonals!
+    if (Math.random() < 0.4) return others[Math.floor(Math.random() * others.length)];
+    others.sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y));
+    const top = others.slice(0, Math.min(3, others.length));
+    return top[Math.floor(Math.random() * top.length)];
+  };
+
+  for (const p of fighters) {
+    if (!p.brawl) {
+      const opp = pickOpponent(p);
+      const dest = randArenaPt();
+      p.brawl = { state: 'charge', timer: 5 + Math.floor(Math.random() * 10), targetId: opp ? opp.agent.id : null,
+        tx: dest.x, ty: dest.y, angle: 0, vfxTick: 0, kbx: 0, kby: 0 };
+    }
+    const b = p.brawl;
+    const c = p.el.classList;
+    c.add('performing', 'dueling');
+    let opp = b.targetId ? byId.get(b.targetId) : null;
+    if (!opp && fighters.length > 1) {
+      opp = pickOpponent(p);
+      b.targetId = opp ? opp.agent.id : null;
+    }
+
+    if (b.state === 'hit') {
+      // Knockback slide along blast vector with hit-flash.
+      p.x = clampArenaX(p.x + b.kbx);
+      p.y = clampArenaY(p.y + b.kby);
+      b.kbx *= 0.6; b.kby *= 0.6;
+      place(p, p.x, p.y, 100);
+      setPose(p, 'talk');
+      p.el.dataset.move = b.kbx >= 0 ? 'hit-r' : 'hit-l';
+      clearVfx(p);
+      if (--b.timer <= 0) {
+        // Recover with a diagonal leap to a fresh angle!
+        const jAngle = Math.random() * Math.PI * 2;
+        const jDist = 110 + Math.random() * 110;
+        b.state = 'leap';
+        b.timer = 6;
+        b.tx = clampArenaX(p.x + Math.cos(jAngle) * jDist);
+        b.ty = clampArenaY(p.y + Math.sin(jAngle) * jDist);
+        const nextOpp = pickOpponent(p);
+        b.targetId = nextOpp ? nextOpp.agent.id : null;
+      }
+      continue;
+    }
+
+    if (b.state === 'leap') {
+      const dx = b.tx - p.x, dy = b.ty - p.y;
+      const dist = Math.hypot(dx, dy);
+      const step = Math.min(dist, 26);
+      if (dist > 2) {
+        p.x = clampArenaX(p.x + (dx / dist) * step);
+        p.y = clampArenaY(p.y + (dy / dist) * step);
+        place(p, p.x, p.y, 105);
+      }
+      setPose(p, 'cheer1');
+      p.el.dataset.move = dx < 0 ? 'hop-l' : 'hop-r';
+      clearVfx(p);
+      if (--b.timer <= 0 || dist < 14) {
+        b.state = 'charge';
+        b.timer = 6 + Math.floor(Math.random() * 10);
+        const dest = randArenaPt();
+        b.tx = dest.x; b.ty = dest.y;
+      }
+      continue;
+    }
+
+    if (b.state === 'strike') {
+      const facingLeft = Math.abs(b.angle) > Math.PI / 2;
+      setPose(p, 'interact');
+      p.el.dataset.move = facingLeft ? 'strike-l' : 'strike-r';
+      showAngledVfx(p, b.angle, Math.min(7, b.vfxTick));
+      // On impact frame (tick 3), knock back opponent in range along the blast angle!
+      if (b.vfxTick === 3 && opp && opp.brawl && opp.brawl.state !== 'leap' && opp.brawl.state !== 'hit') {
+        const odx = opp.x - p.x, ody = opp.y - p.y;
+        const odist = Math.hypot(odx, ody);
+        if (odist < 175) {
+          const hitA = Math.atan2(ody, odx);
+          opp.brawl.state = 'hit';
+          opp.brawl.timer = 5;
+          opp.brawl.kbx = Math.cos(hitA) * 14;
+          opp.brawl.kby = Math.sin(hitA) * 14;
+          opp.brawl.targetId = p.agent.id; // aggro back!
+        }
+      }
+      b.vfxTick++;
+      if (b.vfxTick >= 8) {
+        clearVfx(p);
+        if (Math.random() < 0.55) {
+          // Cross-arena diagonal leap to keep the brawl moving everywhere!
+          const jAngle = Math.random() * Math.PI * 2;
+          const jDist = 100 + Math.random() * 130;
+          b.state = 'leap';
+          b.timer = 5 + Math.floor(Math.random() * 3);
+          b.tx = clampArenaX(p.x + Math.cos(jAngle) * jDist);
+          b.ty = clampArenaY(p.y + Math.sin(jAngle) * jDist);
+        } else {
+          b.state = 'charge';
+          b.timer = 6 + Math.floor(Math.random() * 10);
+          const nextOpp = pickOpponent(p);
+          b.targetId = nextOpp ? nextOpp.agent.id : null;
+          const dest = randArenaPt();
+          b.tx = dest.x; b.ty = dest.y;
+        }
+      }
+      continue;
+    }
+
+    // 'charge': dash diagonally/horizontally/vertically toward opponent (or random arena spot if solo).
+    let aimX = b.tx, aimY = b.ty;
+    if (opp) {
+      const ang = Math.atan2(p.y - opp.y, p.x - opp.x);
+      aimX = clampArenaX(opp.x + Math.cos(ang) * 86);
+      aimY = clampArenaY(opp.y + Math.sin(ang) * 86);
+    }
+    const dx = aimX - p.x, dy = aimY - p.y;
+    const dist = Math.hypot(dx, dy);
+    const speed = 17;
+    if (dist > 4) {
+      const s = Math.min(dist, speed);
+      p.x = clampArenaX(p.x + (dx / dist) * s);
+      p.y = clampArenaY(p.y + (dy / dist) * s);
+      place(p, p.x, p.y, 105);
+    }
+    setPose(p, `walk${(frame + (hashOf(p.agent.id) % 8)) % 8}`);
+    p.el.dataset.move = dx < 0 ? 'dash-l' : 'dash-r';
+    clearVfx(p);
+
+    const oppDist = opp ? Math.hypot(opp.x - p.x, opp.y - p.y) : dist;
+    if (--b.timer <= 0 || (opp && oppDist < 125) || (!opp && dist < 16)) {
+      b.state = 'strike';
+      b.vfxTick = 0;
+      b.angle = opp ? Math.atan2(opp.y - p.y, opp.x - p.x) : (Math.random() * Math.PI * 2 - Math.PI);
+    }
+  }
+}
+
+// One clock drives every sprite frame, skill VFX strip, arena brawl and emote.
 let frame = 0;
 setInterval(() => {
   if (document.hidden) return; // no animation work in a background tab
   frame++;
+  const mode = actionMode();
+  const arenaFighters = [];
   for (const p of people.values()) {
     const c = p.el.classList;
-    if (c.contains('walking')) setPose(p, `walk${frame % 8}`);
-    else if (c.contains('sit-desk') || c.contains('sit-hall')) setPose(p, 'back');
-    else if (c.contains('sit-sofa')) setPose(p, 'idle');
-    else if (p.agent.status === 'done') setPose(p, `cheer${Math.floor(frame / 4) % 2}`);
-    else if (p.agent.status === 'working') setPose(p, Math.floor(frame / 10) % 2 ? 'think' : 'talk');
-    else setPose(p, 'idle');
+    if (c.contains('ko')) {
+      if (p.brawl) p.brawl = null;
+      c.remove('performing', 'dueling');
+      if (p.el.dataset.move) delete p.el.dataset.move;
+      clearVfx(p);
+      setPose(p, 'talk');
+      setEmote(p, null);
+      continue;
+    }
+    const inArenaBrawl = mode === 'arena' && p.room === 'hall' && !c.contains('walking') && !p.leaving && p.agent.status === 'working';
+    if (inArenaBrawl) {
+      arenaFighters.push(p);
+      const e = p.leaving ? null : p.state && p.state.emote;
+      setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+      continue;
+    }
+    if (p.brawl) p.brawl = null;
+    const combat = mode === 'sparring' ? p.combat : null;
+    const doingAction = (mode === 'perform' || mode === 'sparring') && !c.contains('walking') && !c.contains('sit-sofa') && p.agent.status === 'working';
+    const dueling = !!(doingAction && combat && combat.side !== 'solo');
+    c.toggle('performing', doingAction);
+    c.toggle('dueling', dueling);
+    if (doingAction) {
+      const seq = dueling ? (combat.side === 'left' ? DUEL_LEFT : DUEL_RIGHT) : PERFORM_SEQ;
+      const phase = combat ? combat.phase : (hashOf(p.agent.id) % PERFORM_TICKS);
+      const step = seq[(frame + phase) % PERFORM_TICKS];
+      setPose(p, step.pose);
+      if (p.el.dataset.move !== step.move) p.el.dataset.move = step.move;
+      const vfx = step.vfxDir ? vfxUrl(p.char) : null;
+      if (vfx) {
+        if (p.vfxEl.classList.contains('vfx-angled')) {
+          p.vfxEl.classList.remove('vfx-angled');
+          p.vfxEl.style.transform = '';
+        }
+        if (p.vfxSrc !== vfx) {
+          p.vfxSrc = vfx;
+          p.vfxEl.style.backgroundImage = `url("${vfx}")`;
+        }
+        p.vfxEl.classList.toggle('vfx-r', step.vfxDir === 'r');
+        p.vfxEl.classList.toggle('vfx-l', step.vfxDir === 'l');
+        p.vfxEl.style.backgroundPosition = `${(step.vfxFrame / 7) * 100}% 0`;
+        p.vfxEl.hidden = false;
+      } else {
+        clearVfx(p);
+      }
+    } else {
+      if (p.el.dataset.move) delete p.el.dataset.move;
+      clearVfx(p);
+      if (c.contains('walking')) setPose(p, `walk${frame % 8}`);
+      else if (c.contains('sit-desk') || c.contains('sit-hall')) setPose(p, 'back');
+      else if (c.contains('sit-sofa')) setPose(p, 'idle');
+      else if (p.agent.status === 'done') setPose(p, `cheer${Math.floor(frame / 4) % 2}`);
+      else if (p.agent.status === 'working') setPose(p, Math.floor(frame / 10) % 2 ? 'think' : 'talk');
+      else setPose(p, 'idle');
+    }
     const e = p.leaving ? null : p.state && p.state.emote;
     setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
   }
+  if (arenaFighters.length) stepArenaBrawl(arenaFighters);
 }, 100);
 
 // =====================================================================
@@ -732,6 +1127,10 @@ function renderMap(agents, lounge, states) {
   renderInfoRoom();
   renderBubbles(agents);
 
+  const mode = actionMode();
+  $('office').classList.toggle('arena-mode', mode === 'arena');
+  const combat = combatPlan(agents, mode);
+
   const seen = new Set();
   for (const a of agents) {
     seen.add(a.id);
@@ -739,10 +1138,11 @@ function renderMap(agents, lounge, states) {
     const st = states.get(a.id);
     // A new pick (or a pack gone) changes the look in place; the frame clock sets the pose again.
     const ch = charOf(a);
-    if (ch !== p.char) { p.char = ch; p.pose = null; setPose(p, 'idle'); }
+    if (ch !== p.char) { p.char = ch; p.pose = null; p.vfxSrc = null; setPose(p, 'idle'); }
     p.agent = a;
     p.state = st;
-    const to = targetOf(a, lounge.get(a.id));
+    p.combat = combat.get(a.id) || null;
+    const to = p.combat || targetOf(a, lounge.get(a.id));
     p.el.style.setProperty('--c', `hsl(${a.hue} 60% 55%)`);
     p.el.dataset.tone = st.tone;
     p.el.dataset.attn = st.attn || '';
@@ -760,21 +1160,58 @@ function renderMap(agents, lounge, states) {
       bar.firstElementChild.style.width = `${wfPct(wf)}%`;
       p.el.title += `\nWorkflow ${wf.name}: ${wfStats(wf)}`;
     }
-    if (to.x !== p.x || to.y !== p.y || p.room !== to.room) {
+    // In 'arena' mode: working fighters brawl freely in the Hall; done fighters get KO'd and fade out in place.
+    const arenaKo = mode === 'arena' && p.room === 'hall' && a.status === 'done';
+    if (arenaKo) {
+      if (!p.el.classList.contains('ko')) {
+        p.walk++;
+        p.el.classList.remove('walking', 'performing', 'dueling');
+        setSeat(p, 'stand');
+        const facingLeft = p.el.classList.contains('left') || p.el.dataset.move === 'strike-l' || p.el.dataset.move === 'dash-l' || p.el.dataset.move === 'hit-l' || p.el.dataset.move === 'hop-l';
+        p.el.classList.toggle('ko-left', facingLeft);
+        p.el.classList.add('ko');
+        p.brawl = null;
+        clearVfx(p);
+      }
+      p.pillText.textContent = '💀 KO';
+      p.pill.hidden = false;
+      continue;
+    }
+    if (p.el.classList.contains('ko')) p.el.classList.remove('ko', 'ko-left', 'ko-gone');
+    const brawling = mode === 'arena' && p.combat && p.room === 'hall' && a.status === 'working';
+    if (!brawling && (to.x !== p.x || to.y !== p.y || p.room !== to.room)) {
       const path = route(p, to.room, to);
       p.room = to.room;
       walkPath(p, path, () => setSeat(p, to.pose));
-    } else if (!p.el.classList.contains('walking')) {
+    } else if (!brawling && !p.el.classList.contains('walking')) {
       setSeat(p, to.pose);
     }
   }
-  // Agents gone from the state walk out through the door.
+  // Agents gone from the state: in arena mode KO and fade away in place; otherwise walk out the door.
   for (const [id, p] of people) {
     if (seen.has(id) || p.leaving) continue;
     p.leaving = true;
+    if (mode === 'arena' && (p.room === 'hall' || p.el.classList.contains('ko'))) {
+      p.walk++;
+      p.brawl = null;
+      clearVfx(p);
+      p.el.classList.remove('walking', 'performing', 'dueling');
+      setSeat(p, 'stand');
+      const alreadyKo = p.el.classList.contains('ko');
+      if (!alreadyKo) {
+        p.el.classList.toggle('ko-left', p.el.classList.contains('left'));
+        p.el.classList.add('ko');
+        p.pillText.textContent = '💀 KO';
+        p.pill.hidden = false;
+      } else {
+        p.el.classList.add('ko-gone');
+      }
+      setTimeout(() => { p.el.remove(); people.delete(id); }, alreadyKo ? 1300 : 3300);
+      continue;
+    }
     p.pill.hidden = false;
     p.pillText.textContent = t('AgentOffice.Map.Goodbye');
-    walkPath(p, [{ x: p.x, y: gapFor(p.room) }, { x: DOOR.x, y: gapFor(p.room) }, DOOR], () => {
+    walkPath(p, route(p, 'corridor', DOOR), () => {
       p.el.classList.add('gone');
       setTimeout(() => { p.el.remove(); people.delete(id); }, 600);
     });
