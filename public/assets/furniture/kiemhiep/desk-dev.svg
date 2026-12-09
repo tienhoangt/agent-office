@@ -1,15 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 42">
-  <ellipse cx="26" cy="35.5" rx="9" ry="5" fill="#2F6249" stroke="#2A1D14" stroke-width="1"/>
-  <ellipse cx="26" cy="35.1" rx="5" ry="2.6" fill="#5E9E78"/>
-  <rect x="4" y="5" width="44" height="23" rx="3" fill="#6B4428" stroke="#2A1D14" stroke-width="1.5"/>
-  <rect x="6.5" y="7.5" width="39" height="18" rx="1.5" fill="#8A5A35"/>
-  <path d="M8 12.5h36M8 18.5h36M8 23h36" stroke="#6B4428" stroke-width="0.5" opacity="0.7"/>
-  <rect x="14" y="9.5" width="15" height="13" fill="#F1E4C3" stroke="#DCCB9F" stroke-width="0.6"/>
-  <path d="M17 12v7.5M20.5 12.5q0.8 3.4 0 7M24 12.5h3M25.5 12.5v7.5M24 16h3" stroke="#2A1D14" stroke-width="0.8" fill="none" stroke-linecap="round"/>
-  <rect x="34" y="9" width="7.5" height="5.5" rx="1.2" fill="#2A1D14"/>
-  <ellipse cx="37.7" cy="11.7" rx="2.2" ry="1.4" fill="#4A3C31"/>
-  <line x1="31" y1="22.5" x2="42" y2="20.5" stroke="#C9A04A" stroke-width="1.1" stroke-linecap="round"/>
-  <path d="M31 22.5l-2.2 0.5" stroke="#2A1D14" stroke-width="1.6" stroke-linecap="round"/>
-  <circle cx="10" cy="11" r="2.4" fill="#C9A04A" stroke="#2A1D14" stroke-width="0.7"/>
-  <circle cx="10" cy="11" r="1.2" fill="#F1E4C3"/>
+  <ellipse cx="26" cy="37" rx="9.5" ry="4.5" fill="#1C120C" opacity="0.22"/>
+  <ellipse cx="26" cy="35.5" rx="9" ry="4.8" fill="#27533E" stroke="#2A1D14" stroke-width="1.1"/>
+  <ellipse cx="26" cy="34.8" rx="6.2" ry="3" fill="#4F8D6A"/>
+  <ellipse cx="26" cy="34.6" rx="1.8" ry="0.9" fill="#D9AE4E"/>
+  <rect x="4" y="6.5" width="44" height="23.5" rx="3" fill="#1C120C" opacity="0.2"/>
+  <rect x="4" y="4.5" width="44" height="23.5" rx="3" fill="#5E3A20" stroke="#2A1D14" stroke-width="1.5"/>
+  <rect x="6.5" y="7" width="39" height="18.5" rx="1.6" fill="#8A5A35"/>
+  <path d="M8 12h36M8 17.5h36M8 22.5h36" stroke="#6B4428" stroke-width="0.6" opacity="0.65"/>
+  <!-- Open martial manual -->
+  <rect x="14" y="9" width="16" height="13.5" rx="0.8" fill="#F5E8C8" stroke="#C9B282" stroke-width="0.7"/>
+  <line x1="22" y1="9.5" x2="22" y2="22" stroke="#B59B6B" stroke-width="0.8"/>
+  <path d="M16 12h4.2M16 14.5h4.2M16 17h3.5M23.8 12h4.2M23.8 14.5h4.2M23.8 17h3.2" stroke="#3A2416" stroke-width="0.8" stroke-linecap="round"/>
+  <!-- Inkstone & Brush -->
+  <rect x="33.5" y="9" width="8" height="5.8" rx="1.2" fill="#2A1D14"/>
+  <ellipse cx="37.5" cy="11.9" rx="2.4" ry="1.4" fill="#4A3C31"/>
+  <line x1="31.5" y1="22.5" x2="42" y2="20.5" stroke="#D9AE4E" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M31.5 22.5l-2 0.4" stroke="#2A1D14" stroke-width="1.6" stroke-linecap="round"/>
+  <!-- Unlit brass oil lamp -->
+  <circle cx="10.2" cy="11.2" r="2.6" fill="#C9A04A" stroke="#2A1D14" stroke-width="0.8"/>
+  <circle cx="10.2" cy="11.2" r="1.2" fill="#F1E4C3"/>
 </svg>

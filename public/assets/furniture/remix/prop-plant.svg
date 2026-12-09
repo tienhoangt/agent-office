@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <defs>
+    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="darkstage" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  
+      <ellipse cx="64" cy="108" rx="24" ry="7" fill="#0f172a" opacity="0.45"/>
+      <path d="M46 86 L82 86 L76 106 L52 106 Z" fill="#1e1b4b" stroke="#c084fc" stroke-width="2.5"/>
+      <path d="M64 86 L64 42" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+      <path d="M64 66 Q44 52 38 36" fill="none" stroke="#f472b6" stroke-width="4" stroke-linecap="round"/>
+      <path d="M64 60 Q84 46 90 32" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="64" cy="34" r="9" fill="#c084fc"/>
+      <circle cx="36" cy="34" r="7" fill="#f472b6"/>
+      <circle cx="92" cy="30" r="7" fill="#38bdf8"/>
+    
+</svg>

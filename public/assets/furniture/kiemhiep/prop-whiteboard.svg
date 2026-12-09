@@ -1,12 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 28">
+  <rect x="2.5" y="4.5" width="35" height="23" rx="1.5" fill="#1C120C" opacity="0.22"/>
   <rect x="2.5" y="3" width="35" height="23" rx="1.5" fill="#7E5232" stroke="#2A1D14" stroke-width="1.5"/>
   <rect x="1" y="1.5" width="38" height="3.5" rx="1" fill="#5C3A21" stroke="#2A1D14" stroke-width="1"/>
-  <rect x="5" y="7" width="12" height="16.5" fill="#F1E4C3" stroke="#DCCB9F" stroke-width="0.5"/>
+  <!-- Pinned scrolls & notices -->
+  <rect x="5" y="7" width="12" height="16.5" rx="0.6" fill="#F5E8C8" stroke="#C9B282" stroke-width="0.6"/>
   <path d="M8 9.5v10M11 9.5v8M14 9.5v11" stroke="#2A1D14" stroke-width="0.9" stroke-linecap="round" stroke-dasharray="2 1"/>
   <rect x="12.6" y="19.8" width="3" height="3" fill="#B8432F"/>
-  <rect x="20" y="7" width="15" height="10" fill="#EAD9B0" stroke="#DCCB9F" stroke-width="0.5"/>
-  <path d="M22.5 9.5h10M22.5 12h7M22.5 14.5h9" stroke="#2A1D14" stroke-width="0.8" stroke-linecap="round"/>
-  <rect x="20" y="19" width="15" height="4" rx="0.8" fill="#9E2F22" stroke="#2A1D14" stroke-width="0.5"/>
-  <circle cx="27.5" cy="21" r="1.1" fill="#C9A04A"/>
-  <circle cx="11" cy="7" r="0.8" fill="#C9A04A"/><circle cx="27.5" cy="7" r="0.8" fill="#C9A04A"/>
+  <rect x="20" y="7" width="15" height="10" rx="0.6" fill="#EAD9B0" stroke="#C9B282" stroke-width="0.6"/>
+  <path d="M22.5 9.5h10M22.5 12h7M22.5 14.5h9" stroke="#2A1D14" stroke-width="0.85" stroke-linecap="round"/>
+  <rect x="20" y="19" width="15" height="4" rx="0.8" fill="#A83224" stroke="#2A1D14" stroke-width="0.6"/>
+  <circle cx="27.5" cy="21" r="1.2" fill="#D9AE4E"/>
+  <circle cx="11" cy="7" r="0.9" fill="#D9AE4E"/>
+  <circle cx="27.5" cy="7" r="0.9" fill="#D9AE4E"/>
 </svg>

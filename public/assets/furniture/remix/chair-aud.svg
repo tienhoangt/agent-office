@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <defs>
+    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="darkstage" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  
+      <ellipse cx="64" cy="104" rx="34" ry="10" fill="#1e1b4b" opacity="0.5"/>
+      <rect x="34" y="42" width="60" height="44" rx="12" fill="url(#darkstage)" stroke="url(#prism)" stroke-width="3"/>
+      <rect x="42" y="50" width="44" height="24" rx="6" fill="#4c1d95"/>
+      <rect x="28" y="80" width="72" height="16" rx="6" fill="#1e1b4b" stroke="#38bdf8" stroke-width="2.5"/>
+      <rect x="38" y="96" width="8" height="12" rx="2" fill="#94a3b8"/>
+      <rect x="82" y="96" width="8" height="12" rx="2" fill="#94a3b8"/>
+      <circle cx="64" cy="62" r="5" fill="#f472b6"/>
+    
+</svg>

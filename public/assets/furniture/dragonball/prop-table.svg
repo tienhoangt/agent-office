@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 56" fill="none">
+  <ellipse cx="36" cy="28" rx="30" ry="22" fill="#F8FAFC" stroke="#1E293B" stroke-width="2.5"/>
+  <ellipse cx="36" cy="28" rx="24" ry="16" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.5"/>
+  <!-- 4-Star Dragon Ball -->
+  <circle cx="29" cy="27" r="8" fill="#F97316" stroke="#1E293B" stroke-width="1.8"/>
+  <circle cx="27" cy="24" r="2" fill="#FDBA74"/>
+  <circle cx="27" cy="26" r="1.2" fill="#DC2626"/>
+  <circle cx="31" cy="26" r="1.2" fill="#DC2626"/>
+  <circle cx="27" cy="30" r="1.2" fill="#DC2626"/>
+  <circle cx="31" cy="30" r="1.2" fill="#DC2626"/>
+  <!-- Senzu Bean Jar -->
+  <rect x="42" y="21" width="12" height="14" rx="4" fill="#A7F3D0" stroke="#1E293B" stroke-width="1.8"/>
+  <rect x="44" y="18" width="8" height="4" rx="1.5" fill="#92400E" stroke="#1E293B" stroke-width="1.2"/>
+</svg>
