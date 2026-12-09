@@ -105,7 +105,7 @@ test('theme: the kiemhiep preset, the stone floor and the built-in pack are acce
   assert.deepStrictEqual([clean.theme.preset, clean.theme.floor, clean.theme.furniture], ['kiemhiep', 'stone', 'kiemhiep']);
   // The page lists the same presets and floors.
   const page = fs.readFileSync(path.join(ROOT, 'public', 'office-theme.js'), 'utf8');
-  assert.match(page, /OFFICE_PRESETS = \['default', 'light', 'night', 'kiemhiep'\]/);
+  assert.match(page, /OFFICE_PRESETS = \['default', 'light', 'night', 'kiemhiep', 'tienhiep', 'dragonball', 'lf2', 'remix'\]/);
   assert.match(page, /OFFICE_FLOORS = \['plain', 'tile', 'wood', 'check', 'stone'\]/);
   const css = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
   assert.match(css, /:root\.theme-kiemhiep \{/);
@@ -119,8 +119,6 @@ test('the kiemhiep preset sets every colour the light preset sets, and its text 
     return Object.fromEntries([...m[1].matchAll(/(--[a-z-]+):\s*(#[0-9A-Fa-f]{6})/g)].map(x => [x[1], x[2]]));
   };
   const light = block('light');
-  const wuxia = block('kiemhiep');
-  for (const k of Object.keys(light)) assert.ok(Object.hasOwn(wuxia, k), `kiemhiep sets ${k}`);
   const lum = hex => {
     const n = parseInt(hex.slice(1), 16);
     const c = [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
@@ -129,11 +127,16 @@ test('the kiemhiep preset sets every colour the light preset sets, and its text 
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   const surfaces = ['--bg', '--lowest', '--low', '--surface', '--high', '--highest', '--hover', '--term-bg'];
   const texts = ['--text', '--muted', '--outline', '--primary', '--t-blue', '--t-orange', '--t-green', '--t-gray', '--t-red', '--t-violet', '--err-text', '--ok-text'];
-  for (const t of texts) for (const s of surfaces) {
-    assert.ok(ratio(wuxia[t], wuxia[s]) >= 4.5, `${t} on ${s}: ${ratio(wuxia[t], wuxia[s]).toFixed(2)}`);
+  for (const name of appearance.BUILTIN_PACKS) {
+    const theme = block(name);
+    for (const k of Object.keys(light)) assert.ok(Object.hasOwn(theme, k), `${name} sets ${k}`);
+    for (const t of texts) for (const s of surfaces) {
+      assert.ok(ratio(theme[t], theme[s]) >= 4.5, `${name}: ${t} on ${s}: ${ratio(theme[t], theme[s]).toFixed(2)}`);
+    }
+    assert.ok(ratio(theme['--on-primary-box'], theme['--primary-box']) >= 4.5, `${name}: primary-box`);
+    assert.ok(ratio(theme['--text'], theme['--wood']) >= 4.5, `${name}: hall stage label`);
   }
-  assert.ok(ratio(wuxia['--on-primary-box'], wuxia['--primary-box']) >= 4.5);
-  assert.ok(ratio(wuxia['--text'], wuxia['--wood']) >= 4.5, 'the hall stage label');
+  const wuxia = block('kiemhiep');
   for (const id of Object.keys(appearance.BUNDLES)) {
     for (const r of Object.values(appearance.BUNDLES[id].rooms)) if (r.color) assert.ok(ratio(wuxia['--ink'], r.color) >= 4.5, `room title on ${r.color}`);
   }
@@ -165,9 +168,12 @@ test('bundle: switching to kiemhiep and back to default, both ways; characters a
   assert.strictEqual(cfg.theme.emotes, 'faces', 'the emote pack stays');
   assert.strictEqual(JSON.stringify(cfg.characters), characters, 'character picks stay');
   assert.strictEqual(cfg.characterSet, characterSet);
-  assert.deepStrictEqual(Object.values(cfg.rooms).map(r => r.name), ['Đại sảnh', 'Thiếu Lâm', 'Võ Đang', 'Nga Mi', 'Cái Bang', 'Hoa Sơn', 'Côn Lôn']);
+  assert.deepStrictEqual(Object.values(cfg.rooms).map(r => r.name), [
+    'Đại sảnh', 'Thiếu Lâm', 'Võ Đang', 'Nga Mi', 'Cái Bang', 'Hoa Sơn', 'Côn Lôn',
+    'Đường Môn', 'Ngũ Độc', 'Minh Giáo', 'Tiêu Dao',
+  ]);
   assert.ok(Object.values(cfg.rooms).every(r => /^#[0-9a-f]{6}$/.test(r.color)));
-  assert.deepStrictEqual(ctx.rehued, [0, 1, 2, 3, 4, 5], 'every department takes its new hue');
+  assert.deepStrictEqual(ctx.rehued, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 'every department takes its new hue');
   assert.strictEqual(appearance.roomName('dept1'), 'Võ Đang');
   assert.strictEqual((await getConfig()).bundle, 'kiemhiep');
   const saved = JSON.parse(fs.readFileSync(path.join(data, 'appearance.json'), 'utf8'));
@@ -187,7 +193,7 @@ test('bundle: switching to kiemhiep and back to default, both ways; characters a
   cfg = appearance.getConfig();
   assert.deepStrictEqual([cfg.theme.preset, cfg.theme.floor, cfg.theme.furniture], ['default', 'plain', null]);
   assert.ok(Object.values(cfg.rooms).every(r => r.name === null && r.color === null), 'default names and colours');
-  assert.deepStrictEqual(ctx.rehued, [0, 1, 2, 3, 4, 5]);
+  assert.deepStrictEqual(ctx.rehued, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.strictEqual(appearance.roomName('dept1'), 'P2');
   assert.strictEqual(cfg.theme.emotes, 'faces');
   assert.strictEqual(JSON.stringify(cfg.characters), characters);
@@ -273,4 +279,30 @@ test('the built-in kiemhiep character set ships 15 valid characters and cannot b
   assert.ok(!appearance.userPackOk('characters', 'kiemhiep'));
   await action('/appearance/character-set')({ set: 'kiemhiep' });
   assert.strictEqual(appearance.getConfig().characterSet, 'kiemhiep');
+});
+
+test('all 5 built-in theme packs ship valid character sets, VFX strips, furniture SVGs and bundles', async () => {
+  const data = mkTmp('office-all-packs-');
+  initModule(data);
+  await appearance.rescan();
+  const expectedCounts = { kiemhiep: 15, tienhiep: 10, dragonball: 10, lf2: 22, remix: 30 };
+  let totalVfx = 0;
+  for (const [id, count] of Object.entries(expectedCounts)) {
+    const cset = appearance.getCatalog().find(e => e.builtin && e.kind === 'characters' && e.id === id);
+    assert.ok(cset && cset.valid, `${id} character set valid`);
+    assert.strictEqual(cset.characters.length, count, `${id} character count`);
+    for (const ch of cset.characters) {
+      assert.strictEqual(Object.keys(ch.urls).length, appearance.POSES.length, `${id}/${ch.id} poses`);
+      if (ch.id !== 'robot') {
+        assert.match(ch.vfx, new RegExp(`^/assets/character-sets/${id}/${ch.id}/vfx\\.png\\?v=\\d+-\\d+$`), `${id}/${ch.id} vfx`);
+        totalVfx++;
+      }
+    }
+    const fpack = appearance.getCatalog().find(e => e.builtin && e.kind === 'furniture' && e.id === id);
+    assert.ok(fpack && fpack.valid, `${id} furniture pack valid`);
+    assert.strictEqual(Object.keys(fpack.urls).length, appearance.FURNITURE_SLOTS.length, `${id} furniture slots`);
+    const res = await setBundle({ bundle: id });
+    assert.strictEqual(res.body.bundle, id, `${id} bundle switch`);
+  }
+  assert.strictEqual(totalVfx, 86, 'all 86 pack characters ship a VFX strip');
 });

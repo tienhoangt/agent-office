@@ -42,9 +42,9 @@ const CONTEXT_WINDOW = 200000;
 // Room capacities (the page draws the same numbers of seats).
 // Each department has one coordinator desk plus DEPT_SEATS subagent desks.
 const HALL_SEATS = 50;
-const DEPARTMENTS = 6;
+const DEPARTMENTS = 10;
 const DEPT_SEATS = 6;
-const DEPT_HUES = [210, 140, 275, 175, 345, 30];
+const DEPT_HUES = [210, 140, 275, 175, 345, 30, 55, 195, 315, 95];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
