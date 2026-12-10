@@ -1,4 +1,88 @@
 {
   "name": "Tiên hiệp",
-  "license": "AgentOffice (Stitch RGBA)"
+  "license": "AgentOffice (Stitch RGBA)",
+  "anim": {
+    "vfx": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 24,
+      "impactFrame": 12
+    },
+    "sprite": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 20,
+      "clips": {
+        "idle": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          1,
+          1
+        ],
+        "back": [
+          4,
+          4,
+          5,
+          5
+        ],
+        "walk": [
+          6,
+          21
+        ],
+        "talk": [
+          22
+        ],
+        "think": [
+          24,
+          24,
+          25,
+          25
+        ],
+        "interact": [
+          27
+        ],
+        "attack": [
+          27
+        ],
+        "hit": [
+          22
+        ],
+        "cheer": [
+          28,
+          28,
+          28,
+          28,
+          30,
+          30,
+          30,
+          30
+        ],
+        "ko": [
+          22
+        ]
+      }
+    }
+  },
+  "skills": {
+    "daisuhuynh": "Thanh Vân Kiếm Khí",
+    "tieusumuoi": "Đào Hoa Trận",
+    "laoto": "Huyền Thiên Chấn Động",
+    "kiemtien": "Tiên Kiếm Quy Tông",
+    "tinhquan": "Tinh Hà Bộc Phát",
+    "mocvu": "Mặc Vũ Thủy Mặc",
+    "mongan": "Mộng Yểm Huyễn Cảnh",
+    "holy": "Cửu Vĩ Hồ Hỏa",
+    "davuong": "Hắc Ám Dạ Vương",
+    "hanhan": "Gấu Trúc Thần Chưởng"
+  }
 }

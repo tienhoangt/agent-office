@@ -1,4 +1,108 @@
 {
   "name": "TFT Nhạc Hội",
-  "license": "AgentOffice (Stitch RGBA)"
+  "license": "AgentOffice (Stitch RGBA)",
+  "anim": {
+    "vfx": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 24,
+      "impactFrame": 12
+    },
+    "sprite": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 20,
+      "clips": {
+        "idle": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          1,
+          1
+        ],
+        "back": [
+          4,
+          4,
+          5,
+          5
+        ],
+        "walk": [
+          6,
+          21
+        ],
+        "talk": [
+          22
+        ],
+        "think": [
+          24,
+          24,
+          25,
+          25
+        ],
+        "interact": [
+          27
+        ],
+        "attack": [
+          27
+        ],
+        "hit": [
+          22
+        ],
+        "cheer": [
+          28,
+          28,
+          28,
+          28,
+          30,
+          30,
+          30,
+          30
+        ],
+        "ko": [
+          22
+        ]
+      }
+    }
+  },
+  "skills": {
+    "akali-kda": "Đao Ảnh Pha Lê",
+    "akali-td": "Nhịp Điệu Graffiti",
+    "alistar": "Chuông Bò Đồng Quê",
+    "amumu": "Nước Mắt Emo",
+    "aphelios": "Nguyệt Luân Sân Khấu",
+    "bard": "Kèn Saxophone Jazz",
+    "baron-nashor": "Sóng Bass Hư Không",
+    "dr-mundo": "Đĩa Than Bạch Kim",
+    "garen": "Kiếm Laser 80s",
+    "gwen": "Kéo Cắt Giai Điệu",
+    "illaoi": "Xúc Tu Bass",
+    "jhin": "Giao Hưởng Cổ Điển",
+    "jinx": "Tên Lửa Tia Sét",
+    "malzahar": "Nhạc Trưởng Hư Không",
+    "mel": "Vòng Hào Quang R&B",
+    "miss-fortune": "Mưa Đạn 8-Bit",
+    "mordekaiser": "Trống Cháy Heavy Metal",
+    "nidalee": "Đàn Guitar Mariachi",
+    "nunu-willump": "Cầu Gương Disco",
+    "pyke": "X-Slash Heavy Rock",
+    "rakan": "Vũ Điệu Lông Vũ",
+    "seraphine": "Sân Khấu Siêu Sao",
+    "smeech": "Vuốt Hỏa Ký Neon",
+    "sona": "Crescendo Nhạc Hội",
+    "taliyah": "Lướt Sóng Mùa Hè",
+    "teemo": "Loa Phóng Thanh Hyperpop",
+    "twisted-fate": "Bài Tango",
+    "vi": "Cú Đấm Bass Drop",
+    "xayah": "Vũ Điệu Lông Ngọc",
+    "zeri": "Sét Gothic Neon"
+  }
 }

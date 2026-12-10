@@ -1,4 +1,29 @@
 {
   "name": "Kiếm hiệp",
-  "license": "AgentOffice (Stitch RGBA)"
+  "license": "AgentOffice (Stitch RGBA)",
+  "anim": {
+    "vfx": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 24,
+      "impactFrame": 12
+    }
+  },
+  "skills": {
+    "caibang": "Hàng Long Thập Bát Chưởng",
+    "comophai": "Ngọc Nữ Kiếm Pháp",
+    "conlon": "Ngạo Tuyết Tiêu Phong",
+    "duongmon": "Bạo Vũ Lê Hoa",
+    "hoason": "Độc Cô Cửu Kiếm",
+    "minhgiao": "Thánh Hỏa Lệnh",
+    "ngami": "Phật Quang Phổ Chiếu",
+    "ngudoc": "Vạn Cổ Thực Tâm",
+    "thiennhan": "Vân Long Kích",
+    "thienvuong": "Truy Tinh Trục Nguyệt",
+    "thieulam": "Đạt Ma Độ Giang",
+    "thuyyen": "Băng Tâm Tiên Tử",
+    "tieudao": "Lăng Ba Vi Bộ",
+    "vodang": "Vạn Kiếm Quy Tông"
+  }
 }

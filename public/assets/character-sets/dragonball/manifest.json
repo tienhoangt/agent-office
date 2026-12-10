@@ -1,4 +1,88 @@
 {
   "name": "Dragon Ball",
-  "license": "AgentOffice (Stitch RGBA)"
+  "license": "AgentOffice (Stitch RGBA)",
+  "anim": {
+    "vfx": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 24,
+      "impactFrame": 12
+    },
+    "sprite": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 20,
+      "clips": {
+        "idle": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          1,
+          1
+        ],
+        "back": [
+          4,
+          4,
+          5,
+          5
+        ],
+        "walk": [
+          6,
+          21
+        ],
+        "talk": [
+          22
+        ],
+        "think": [
+          24,
+          24,
+          25,
+          25
+        ],
+        "interact": [
+          27
+        ],
+        "attack": [
+          27
+        ],
+        "hit": [
+          22
+        ],
+        "cheer": [
+          28,
+          28,
+          28,
+          28,
+          30,
+          30,
+          30,
+          30
+        ],
+        "ko": [
+          22
+        ]
+      }
+    }
+  },
+  "skills": {
+    "goku": "Kamehameha",
+    "vegeta": "Final Flash",
+    "gohan": "Masenko",
+    "trunks": "Burning Attack",
+    "piccolo": "Makankosappo",
+    "krillin": "Kienzan",
+    "bulma": "Genki Dama",
+    "android18": "Energy Blitz",
+    "frieza": "Death Beam",
+    "beerus": "Hakai"
+  }
 }
