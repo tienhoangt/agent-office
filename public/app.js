@@ -21,6 +21,11 @@ const cellY = r => PAD + r * (CELL_H + GAP);
 const INFO = { x: cellX(0), y: cellY(0), w: CELL_W, h: CELL_H };
 const LOUNGE = { x: cellX(3), y: cellY(0), w: CELL_W, h: CELL_H };
 const HALL = { x: cellX(1), y: cellY(1), w: CELL_W * 2 + GAP, h: CELL_H * 2 + GAP };
+const HALL_ZOOM_PAD = 10;
+const HALL_VIEW = {
+  x: HALL.x - HALL_ZOOM_PAD, y: HALL.y - HALL_ZOOM_PAD,
+  w: HALL.w + HALL_ZOOM_PAD * 2, h: HALL.h + HALL_ZOOM_PAD * 2,
+};
 
 // Inner ring walkways encircling the 2 x 2 central Hall (every outer room touches one edge).
 const RING_L = cellX(1) - GAP / 2;
@@ -360,7 +365,7 @@ const hallEl = box(roomsEl, 'room hall', HALL,
   '<div class="room-head"><span class="room-title">🏟 <span class="room-name"></span> <small></small></span></div>');
 hallEl.querySelector('small').textContent = t('AgentOffice.Map.Seats', { n: HALL_SEATS });
 roomEls.set('hall', hallEl);
-box(furnEl, 'stage', { x: HALL.x + HALL.w - 256, y: HALL.y + 10, w: 240, h: 24 }, esc(t('AgentOffice.Map.Stage')));
+box(furnEl, 'stage', { x: HALL.x + HALL.w - 294, y: HALL.y + 10, w: 240, h: 24 }, esc(t('AgentOffice.Map.Stage')));
 for (let s = 0; s < HALL_SEATS; s++) {
   const c = hallChair(s);
   seatEls.set(`hall:${s}`, sym('chair', 'chair-aud', { x: c.x - 12, y: c.y - 14, w: 24, h: 22 }));
@@ -431,7 +436,27 @@ const bubbleEls = DEPT.map(D => {
   el.addEventListener('click', e => { e.stopPropagation(); if (el.dataset.id) openChat(el.dataset.id); });
   return el;
 });
-peopleEl.append(schedEl, ...bubbleEls);
+// Hall zoom button at the top-right corner of the Hall (in the people layer so it receives clicks).
+const hallZoomMapBtn = document.createElement('button');
+hallZoomMapBtn.type = 'button';
+hallZoomMapBtn.className = 'hall-zoom-btn';
+hallZoomMapBtn.textContent = '⤢';
+hallZoomMapBtn.title = t('AgentOffice.Map.HallZoomIn');
+hallZoomMapBtn.setAttribute('aria-label', t('AgentOffice.Map.HallZoomIn'));
+hallZoomMapBtn.style.left = `${HALL.x + HALL.w - 44}px`;
+hallZoomMapBtn.style.top = `${HALL.y + 10}px`;
+hallZoomMapBtn.style.width = '32px';
+hallZoomMapBtn.style.height = '24px';
+hallZoomMapBtn.addEventListener('click', e => { e.stopPropagation(); setHallZoom(true); });
+peopleEl.addEventListener('dblclick', e => {
+  if (e.target !== peopleEl) return;
+  const rect = $('office').getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const ox = ((e.clientX - rect.left) / rect.width) * W;
+  const oy = ((e.clientY - rect.top) / rect.height) * H;
+  if (ox >= HALL.x && ox <= HALL.x + HALL.w && oy >= HALL.y && oy <= HALL.y + HALL.h) setHallZoom(!hallZoom);
+});
+peopleEl.append(schedEl, hallZoomMapBtn, ...bubbleEls);
 
 // =====================================================================
 // Characters (Kenney Toon Characters, CC0) and emotes (Kenney Emotes, CC0)
@@ -467,16 +492,52 @@ function charOf(a) {
 const schedChar = () => (lastAppearance && typeof lastAppearance.scheduler === 'string' ? lastAppearance.scheduler : 'robot');
 // Always a URL that loads: the shown set's (versioned) URL, a file of the default set, or the
 // default set's robot when the character is gone, invalid or the catalog has not arrived yet.
+function charEntry(ch) {
+  const e = charPacks && charPacksSet === shownSet() && Object.hasOwn(charPacks, ch) ? charPacks[ch] : null;
+  return e && e.valid ? e : null;
+}
 function spriteUrl(ch, pose) {
   const p = POSES.includes(pose) ? pose : 'idle';
-  const e = charPacks && charPacksSet === shownSet() && Object.hasOwn(charPacks, ch) ? charPacks[ch] : null;
-  if (e && e.valid && e.urls && typeof e.urls[p] === 'string') return e.urls[p];
+  const e = charEntry(ch);
+  if (e && e.urls && typeof e.urls[p] === 'string') return e.urls[p];
   if (!e && shownSet() === DEFAULT_SET && BUILTIN_CHARS.has(ch)) return `/assets/characters/${ch}/${p}.png`;
   return `/assets/characters/robot/${p}.png`;
 }
+function sheetOf(ch) {
+  const e = charEntry(ch);
+  return e && e.sheet && typeof e.sheet.url === 'string' && e.sheet.clips ? e.sheet : null;
+}
+function vfxSpec(ch) {
+  const e = charEntry(ch);
+  if (!e || typeof e.vfx !== 'string') return null;
+  const m = e.vfxMeta;
+  return {
+    url: e.vfx,
+    cols: m && m.cols >= 1 ? m.cols : 8,
+    rows: m && m.rows >= 1 ? m.rows : 1,
+    frames: m && m.frames >= 1 ? m.frames : 8,
+    impactFrame: m && Number.isInteger(m.impactFrame) ? m.impactFrame : 3,
+    fps: m && m.fps >= 1 ? m.fps : 10,
+  };
+}
+function spriteFpsOf(ch) {
+  const sh = sheetOf(ch);
+  return sh && sh.fps >= 1 ? sh.fps : 10;
+}
 function vfxUrl(ch) {
-  const e = charPacks && charPacksSet === shownSet() && Object.hasOwn(charPacks, ch) ? charPacks[ch] : null;
-  return e && e.valid && typeof e.vfx === 'string' ? e.vfx : null;
+  const s = vfxSpec(ch);
+  return s ? s.url : null;
+}
+function skillNameOf(ch) {
+  const e = charEntry(ch);
+  return e && typeof e.skill === 'string' && e.skill ? e.skill : null;
+}
+function gridBgPos(cols, rows, frameIdx) {
+  const col = frameIdx % cols;
+  const row = Math.floor(frameIdx / cols);
+  const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+  const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+  return `${x}% ${y}%`;
 }
 // Always a URL that loads: the emote pack's image when the pack in use has the name, else the built-in one.
 let emoteUrls = null; // name -> versioned URL of the emote pack in use; null: the built-in emotes
@@ -499,7 +560,13 @@ function preloadWorn() {
   const sel = selectedId && (state.agents || []).find(a => a.id === selectedId);
   if (sel) worn.add(charOf(sel));
   for (const ch of worn) {
-    for (const p of POSES) preload(spriteUrl(ch, p));
+    const sh = sheetOf(ch);
+    if (sh) {
+      preload(sh.url);
+      preload(spriteUrl(ch, 'idle'));
+    } else {
+      for (const p of POSES) preload(spriteUrl(ch, p));
+    }
     const vfx = vfxUrl(ch);
     if (vfx) preload(vfx);
   }
@@ -528,7 +595,7 @@ function loadPacks(rev) {
     charPacksSet = want;
     preloadWorn();
     takeThemePacks(r.packs || []);
-    for (const p of people.values()) { p.pose = null; p.vfxSrc = null; setPose(p, 'idle'); }
+    for (const p of people.values()) { p.pose = null; p.atlasSrc = null; p.atlasFrame = -1; p.vfxSrc = null; setPose(p, 'idle'); }
     renderCharDialog();
     scheduleRender();
   });
@@ -560,7 +627,7 @@ function createPerson(a) {
   el.className = `person ${a.kind}`;
   el.innerHTML = `
     <div class="pill"><img alt=""><span></span></div>
-    <div class="sprite"><img alt=""></div>
+    <div class="sprite"><img alt=""><div class="atlas" hidden></div></div>
     <div class="vfx" hidden></div>
     <div class="tag"><i class="dot"></i><span class="name"></span></div>
     <div class="wfbar" hidden><i></i></div>`;
@@ -569,7 +636,8 @@ function createPerson(a) {
   // Subagents enter through the door; coordinators appear in their seat area.
   const start = a.kind === 'subagent' ? DOOR : targetOf(a);
   const p = {
-    el, sprite: el.querySelector('.sprite img'), vfxEl: el.querySelector('.vfx'), vfxSrc: null,
+    el, sprite: el.querySelector('.sprite img'), atlasEl: el.querySelector('.sprite .atlas'),
+    atlasSrc: null, atlasFrame: -1, vfxEl: el.querySelector('.vfx'), vfxSrc: null, vfxFrameIdx: -1,
     pill: el.querySelector('.pill'),
     pillImg: el.querySelector('.pill img'), pillText: el.querySelector('.pill span'),
     char: charOf(a), pose: null, emote: undefined, agent: a, state: null, combat: null, brawl: null,
@@ -581,10 +649,48 @@ function createPerson(a) {
   return p;
 }
 
-function setPose(p, pose) {
-  if (p.pose === pose) return;
-  p.pose = pose;
-  p.sprite.src = spriteUrl(p.char, pose);
+const CLIP_FALLBACKS = {
+  attack: ['attack', 'interact', 'talk', 'idle'],
+  interact: ['interact', 'attack', 'talk', 'idle'],
+  hit: ['hit', 'talk', 'idle'],
+  ko: ['ko', 'hit', 'talk', 'idle'],
+  cheer: ['cheer', 'idle'],
+  walk: ['walk', 'idle'],
+};
+function pickSheetClip(clips, pose) {
+  const key = pose.startsWith('walk') ? 'walk' : pose.startsWith('cheer') ? 'cheer' : pose;
+  const order = CLIP_FALLBACKS[key] || [key, 'idle'];
+  for (const k of order) if (Array.isArray(clips[k]) && clips[k].length) return clips[k];
+  for (const v of Object.values(clips)) if (Array.isArray(v) && v.length) return v;
+  return [0];
+}
+function setPose(p, pose, animTick = frame) {
+  const sh = sheetOf(p.char);
+  if (sh) {
+    const seq = pickSheetClip(sh.clips, pose);
+    const idx = seq[(animTick >>> 0) % seq.length];
+    if (!p.sprite.hidden) p.sprite.hidden = true;
+    if (p.atlasEl.hidden) p.atlasEl.hidden = false;
+    if (p.atlasSrc !== sh.url) {
+      p.atlasSrc = sh.url;
+      p.atlasEl.style.backgroundImage = `url("${sh.url}")`;
+      p.atlasEl.style.backgroundSize = `${sh.cols * 100}% ${sh.rows * 100}%`;
+    }
+    if (p.atlasFrame !== idx) {
+      p.atlasFrame = idx;
+      p.atlasEl.style.backgroundPosition = gridBgPos(sh.cols, sh.rows, idx);
+    }
+    p.pose = pose;
+    return;
+  }
+  const legacy = pose === 'attack' ? 'interact' : (pose === 'hit' || pose === 'ko') ? 'talk' : pose;
+  if (!p.atlasEl.hidden) p.atlasEl.hidden = true;
+  if (p.sprite.hidden) p.sprite.hidden = false;
+  if (p.pose === legacy && p.atlasSrc === null) return;
+  p.atlasSrc = null;
+  p.atlasFrame = -1;
+  p.pose = legacy;
+  p.sprite.src = spriteUrl(p.char, legacy);
 }
 function setEmote(p, name) {
   if (p.emote === name) return;
@@ -790,22 +896,91 @@ const randArenaPt = () => ({
   y: ARENA_Y0 + Math.random() * (ARENA_Y1 - ARENA_Y0),
 });
 
-function showAngledVfx(p, angle, vfxFrame) {
-  const vfx = vfxUrl(p.char);
-  if (!vfx) { if (!p.vfxEl.hidden) p.vfxEl.hidden = true; return; }
-  if (p.vfxSrc !== vfx) {
-    p.vfxSrc = vfx;
-    p.vfxEl.style.backgroundImage = `url("${vfx}")`;
+function performStepMs(elapsedMs, spec) {
+  if (!spec || (spec.frames <= 8 && spec.fps === 10)) {
+    return PERFORM_SEQ[Math.floor(elapsedMs / 100) % PERFORM_TICKS];
   }
+  const strikeMs = (spec.frames / spec.fps) * 1000;
+  const total = 3200 + strikeMs * 2;
+  const k = elapsedMs % total;
+  if (k < 400) return { pose: 'idle', move: 'ready' };
+  if (k < 800) return { pose: 'talk', move: 'sway-r' };
+  if (k < 800 + strikeMs) {
+    const se = k - 800;
+    return { pose: 'attack', move: 'strike-r', vfxDir: 'r', vfxFrame: Math.floor((se * spec.fps) / 1000), strikeElapsed: se };
+  }
+  if (k < 1200 + strikeMs) return { pose: 'cheer0', move: 'rise' };
+  if (k < 1600 + strikeMs) return { pose: 'walk2', move: 'step-r' };
+  if (k < 1600 + strikeMs * 2) {
+    const se = k - (1600 + strikeMs);
+    return { pose: 'attack', move: 'strike-l', vfxDir: 'l', vfxFrame: Math.floor((se * spec.fps) / 1000), strikeElapsed: se };
+  }
+  if (k < 2000 + strikeMs * 2) return { pose: 'cheer1', move: 'hop' };
+  if (k < 2400 + strikeMs * 2) return { pose: 'walk5', move: 'step-l' };
+  return { pose: 'think', move: 'ready' };
+}
+function duelStepMs(side, elapsedMs, spec) {
+  if (!spec || (spec.frames <= 8 && spec.fps === 10)) {
+    return (side === 'left' ? DUEL_LEFT : DUEL_RIGHT)[Math.floor(elapsedMs / 100) % PERFORM_TICKS];
+  }
+  const strikeMs = (spec.frames / spec.fps) * 1000;
+  const impactMs = (spec.impactFrame / spec.fps) * 1000;
+  const total = 2400 + strikeMs * 2;
+  const k = elapsedMs % total;
+  const hit1 = 800 + impactMs;
+  const hit2 = 1600 + strikeMs + impactMs;
+  if (side === 'left') {
+    if (k < 400) return { pose: 'idle', move: 'ready' };
+    if (k < 800) return { pose: 'walk2', move: 'dash-r' };
+    if (k < 800 + strikeMs) {
+      const se = k - 800;
+      return { pose: 'attack', move: 'strike-r', vfxDir: 'r', vfxFrame: Math.floor((se * spec.fps) / 1000), strikeElapsed: se };
+    }
+    if (k < 1200 + strikeMs) return { pose: 'walk5', move: 'ready' };
+    if (k >= hit2 && k < hit2 + 500) return { pose: 'hit', move: 'hit-l' };
+    if (k < 1600 + strikeMs * 2) return { pose: 'idle', move: 'ready' };
+    if (k < 2000 + strikeMs * 2) return { pose: 'cheer1', move: 'hop-r' };
+    return { pose: 'think', move: 'ready' };
+  }
+  if (k < 800) return { pose: 'idle', move: 'face-l' };
+  if (k >= hit1 && k < hit1 + 500) return { pose: 'hit', move: 'hit-r' };
+  if (k < 800 + strikeMs) return { pose: 'idle', move: 'face-l' };
+  if (k < 1200 + strikeMs) return { pose: 'cheer1', move: 'hop-l' };
+  if (k < 1600 + strikeMs) return { pose: 'walk2', move: 'dash-l' };
+  if (k < 1600 + strikeMs * 2) {
+    const se = k - (1600 + strikeMs);
+    return { pose: 'attack', move: 'strike-l', vfxDir: 'l', vfxFrame: Math.floor((se * spec.fps) / 1000), strikeElapsed: se };
+  }
+  if (k < 2000 + strikeMs * 2) return { pose: 'cheer1', move: 'hop-l' };
+  return { pose: 'think', move: 'face-l' };
+}
+function applyVfxFrame(p, spec, vfxFrame) {
+  const idx = Math.max(0, Math.min(spec.frames - 1, vfxFrame));
+  const sig = `${spec.url}|${spec.cols}x${spec.rows}`;
+  if (p.vfxSrc !== sig) {
+    p.vfxSrc = sig;
+    p.vfxFrameIdx = -1;
+    p.vfxEl.style.backgroundImage = `url("${spec.url}")`;
+    p.vfxEl.style.backgroundSize = `${spec.cols * 100}% ${spec.rows * 100}%`;
+  }
+  if (p.vfxFrameIdx !== idx) {
+    p.vfxFrameIdx = idx;
+    p.vfxEl.style.backgroundPosition = gridBgPos(spec.cols, spec.rows, idx);
+  }
+  if (p.vfxEl.hidden) p.vfxEl.hidden = false;
+}
+function showAngledVfx(p, angle, vfxFrame) {
+  const spec = vfxSpec(p.char);
+  if (!spec) { if (!p.vfxEl.hidden) p.vfxEl.hidden = true; return; }
   p.vfxEl.classList.remove('vfx-r', 'vfx-l');
   p.vfxEl.classList.add('vfx-angled');
   const flipY = Math.abs(angle) > Math.PI / 2 ? ' scaleY(-1)' : '';
   p.vfxEl.style.transform = `rotate(${angle.toFixed(3)}rad)${flipY}`;
-  p.vfxEl.style.backgroundPosition = `${(vfxFrame / 7) * 100}% 0`;
-  p.vfxEl.hidden = false;
+  applyVfxFrame(p, spec, vfxFrame);
 }
 
 function clearVfx(p) {
+  p.vfxFrameIdx = -1;
   if (!p.vfxEl.hidden) p.vfxEl.hidden = true;
   if (p.vfxEl.classList.contains('vfx-angled')) {
     p.vfxEl.classList.remove('vfx-angled');
@@ -813,52 +988,68 @@ function clearVfx(p) {
   }
 }
 
-function stepArenaBrawl(fighters) {
-  const byId = new Map(fighters.map(p => [p.agent.id, p]));
-  const pickOpponent = me => {
-    const others = fighters.filter(o => o !== me);
-    if (!others.length) return null;
-    // Mix between nearest skirmish (60%) and random cross-arena target (40%) for chaotic diagonals!
-    if (Math.random() < 0.4) return others[Math.floor(Math.random() * others.length)];
-    others.sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y));
-    const top = others.slice(0, Math.min(3, others.length));
-    return top[Math.floor(Math.random() * top.length)];
-  };
+function finishArenaStrike(p, fighters, pickOpponent) {
+  const b = p.brawl;
+  clearVfx(p);
+  if (Math.random() < 0.55) {
+    const jAngle = Math.random() * Math.PI * 2;
+    const jDist = 100 + Math.random() * 130;
+    b.state = 'leap';
+    b.timer = 5 + Math.floor(Math.random() * 3);
+    b.tx = clampArenaX(p.x + Math.cos(jAngle) * jDist);
+    b.ty = clampArenaY(p.y + Math.sin(jAngle) * jDist);
+  } else {
+    b.state = 'charge';
+    b.timer = 6 + Math.floor(Math.random() * 10);
+    const nextOpp = pickOpponent(p);
+    b.targetId = nextOpp ? nextOpp.agent.id : null;
+    const dest = randArenaPt();
+    b.tx = dest.x; b.ty = dest.y;
+  }
+}
 
+function pickArenaOpponent(me, fighters) {
+  const others = fighters.filter(o => o !== me);
+  if (!others.length) return null;
+  if (Math.random() < 0.4) return others[Math.floor(Math.random() * others.length)];
+  others.sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y));
+  const top = others.slice(0, Math.min(3, others.length));
+  return top[Math.floor(Math.random() * top.length)];
+}
+
+// 10 Hz physics/AI step for the Arena brawl (movement, leaps, hit knockback, target switches).
+function stepArenaBrawlLogic(fighters) {
+  const byId = new Map(fighters.map(p => [p.agent.id, p]));
   for (const p of fighters) {
     if (!p.brawl) {
-      const opp = pickOpponent(p);
+      const opp = pickArenaOpponent(p, fighters);
       const dest = randArenaPt();
       p.brawl = { state: 'charge', timer: 5 + Math.floor(Math.random() * 10), targetId: opp ? opp.agent.id : null,
-        tx: dest.x, ty: dest.y, angle: 0, vfxTick: 0, kbx: 0, kby: 0 };
+        tx: dest.x, ty: dest.y, angle: 0, strikeStart: simNow, impacted: false, kbx: 0, kby: 0 };
     }
     const b = p.brawl;
-    const c = p.el.classList;
-    c.add('performing', 'dueling');
+    p.el.classList.add('performing', 'dueling');
     let opp = b.targetId ? byId.get(b.targetId) : null;
     if (!opp && fighters.length > 1) {
-      opp = pickOpponent(p);
+      opp = pickArenaOpponent(p, fighters);
       b.targetId = opp ? opp.agent.id : null;
     }
 
     if (b.state === 'hit') {
-      // Knockback slide along blast vector with hit-flash.
       p.x = clampArenaX(p.x + b.kbx);
       p.y = clampArenaY(p.y + b.kby);
       b.kbx *= 0.6; b.kby *= 0.6;
       place(p, p.x, p.y, 100);
-      setPose(p, 'talk');
       p.el.dataset.move = b.kbx >= 0 ? 'hit-r' : 'hit-l';
       clearVfx(p);
       if (--b.timer <= 0) {
-        // Recover with a diagonal leap to a fresh angle!
         const jAngle = Math.random() * Math.PI * 2;
         const jDist = 110 + Math.random() * 110;
         b.state = 'leap';
         b.timer = 6;
         b.tx = clampArenaX(p.x + Math.cos(jAngle) * jDist);
         b.ty = clampArenaY(p.y + Math.sin(jAngle) * jDist);
-        const nextOpp = pickOpponent(p);
+        const nextOpp = pickArenaOpponent(p, fighters);
         b.targetId = nextOpp ? nextOpp.agent.id : null;
       }
       continue;
@@ -873,7 +1064,6 @@ function stepArenaBrawl(fighters) {
         p.y = clampArenaY(p.y + (dy / dist) * step);
         place(p, p.x, p.y, 105);
       }
-      setPose(p, 'cheer1');
       p.el.dataset.move = dx < 0 ? 'hop-l' : 'hop-r';
       clearVfx(p);
       if (--b.timer <= 0 || dist < 14) {
@@ -885,46 +1075,7 @@ function stepArenaBrawl(fighters) {
       continue;
     }
 
-    if (b.state === 'strike') {
-      const facingLeft = Math.abs(b.angle) > Math.PI / 2;
-      setPose(p, 'interact');
-      p.el.dataset.move = facingLeft ? 'strike-l' : 'strike-r';
-      showAngledVfx(p, b.angle, Math.min(7, b.vfxTick));
-      // On impact frame (tick 3), knock back opponent in range along the blast angle!
-      if (b.vfxTick === 3 && opp && opp.brawl && opp.brawl.state !== 'leap' && opp.brawl.state !== 'hit') {
-        const odx = opp.x - p.x, ody = opp.y - p.y;
-        const odist = Math.hypot(odx, ody);
-        if (odist < 175) {
-          const hitA = Math.atan2(ody, odx);
-          opp.brawl.state = 'hit';
-          opp.brawl.timer = 5;
-          opp.brawl.kbx = Math.cos(hitA) * 14;
-          opp.brawl.kby = Math.sin(hitA) * 14;
-          opp.brawl.targetId = p.agent.id; // aggro back!
-        }
-      }
-      b.vfxTick++;
-      if (b.vfxTick >= 8) {
-        clearVfx(p);
-        if (Math.random() < 0.55) {
-          // Cross-arena diagonal leap to keep the brawl moving everywhere!
-          const jAngle = Math.random() * Math.PI * 2;
-          const jDist = 100 + Math.random() * 130;
-          b.state = 'leap';
-          b.timer = 5 + Math.floor(Math.random() * 3);
-          b.tx = clampArenaX(p.x + Math.cos(jAngle) * jDist);
-          b.ty = clampArenaY(p.y + Math.sin(jAngle) * jDist);
-        } else {
-          b.state = 'charge';
-          b.timer = 6 + Math.floor(Math.random() * 10);
-          const nextOpp = pickOpponent(p);
-          b.targetId = nextOpp ? nextOpp.agent.id : null;
-          const dest = randArenaPt();
-          b.tx = dest.x; b.ty = dest.y;
-        }
-      }
-      continue;
-    }
+    if (b.state === 'strike') continue; // strike frames & impact run at full rAF speed (10-60 fps)
 
     // 'charge': dash diagonally/horizontally/vertically toward opponent (or random arena spot if solo).
     let aimX = b.tx, aimY = b.ty;
@@ -942,42 +1093,107 @@ function stepArenaBrawl(fighters) {
       p.y = clampArenaY(p.y + (dy / dist) * s);
       place(p, p.x, p.y, 105);
     }
-    setPose(p, `walk${(frame + (hashOf(p.agent.id) % 8)) % 8}`);
     p.el.dataset.move = dx < 0 ? 'dash-l' : 'dash-r';
     clearVfx(p);
 
     const oppDist = opp ? Math.hypot(opp.x - p.x, opp.y - p.y) : dist;
     if (--b.timer <= 0 || (opp && oppDist < 125) || (!opp && dist < 16)) {
       b.state = 'strike';
-      b.vfxTick = 0;
+      b.strikeStart = simNow;
+      b.impacted = false;
       b.angle = opp ? Math.atan2(opp.y - p.y, opp.x - p.x) : (Math.random() * Math.PI * 2 - Math.PI);
     }
   }
 }
 
-// One clock drives every sprite frame, skill VFX strip, arena brawl and emote.
+// Per-rAF visual step for Arena fighters: advances character atlas & VFX frames at each asset's fps (10-60 fps).
+function stepArenaBrawlVisual(fighters) {
+  const byId = new Map(fighters.map(p => [p.agent.id, p]));
+  for (const p of fighters) {
+    const b = p.brawl;
+    if (!b) continue;
+    const spFps = spriteFpsOf(p.char);
+    const spTick = Math.floor((simNow * spFps) / 1000);
+    if (b.state === 'hit') {
+      setPose(p, 'hit', spTick);
+    } else if (b.state === 'leap') {
+      setPose(p, 'cheer1', spTick);
+    } else if (b.state === 'charge') {
+      setPose(p, `walk${(frame + (hashOf(p.agent.id) % 8)) % 8}`, spTick);
+    } else if (b.state === 'strike') {
+      const spec = vfxSpec(p.char);
+      const totalFrames = spec ? spec.frames : 8;
+      const vfxFps = spec ? spec.fps : 10;
+      const impactTick = spec ? spec.impactFrame : 3;
+      const elapsed = Math.max(0, simNow - b.strikeStart);
+      const vfxIdx = Math.floor((elapsed * vfxFps) / 1000);
+      const atkTick = Math.floor((elapsed * spFps) / 1000);
+      const facingLeft = Math.abs(b.angle) > Math.PI / 2;
+      setPose(p, 'attack', atkTick);
+      p.el.dataset.move = facingLeft ? 'strike-l' : 'strike-r';
+      showAngledVfx(p, b.angle, Math.min(totalFrames - 1, vfxIdx));
+      if (!b.impacted && vfxIdx >= impactTick) {
+        b.impacted = true;
+        const opp = b.targetId ? byId.get(b.targetId) : null;
+        if (opp && opp.brawl && opp.brawl.state !== 'leap' && opp.brawl.state !== 'hit') {
+          const odx = opp.x - p.x, ody = opp.y - p.y;
+          if (Math.hypot(odx, ody) < 175) {
+            const hitA = Math.atan2(ody, odx);
+            opp.brawl.state = 'hit';
+            opp.brawl.timer = 5;
+            opp.brawl.kbx = Math.cos(hitA) * 14;
+            opp.brawl.kby = Math.sin(hitA) * 14;
+            opp.brawl.targetId = p.agent.id;
+          }
+        }
+      }
+      if (vfxIdx >= totalFrames) finishArenaStrike(p, fighters, me => pickArenaOpponent(me, fighters));
+    }
+  }
+}
+
+// Decoupled rAF clock: 10 Hz physics/AI + up to 60 fps visual frames (per-asset sprite/VFX fps).
 let frame = 0;
-setInterval(() => {
-  if (document.hidden) return; // no animation work in a background tab
-  frame++;
+let simNow = 0;
+let logicAcc = 0;
+let prevRaf = 0;
+function tickAnimation(ts) {
+  requestAnimationFrame(tickAnimation);
+  if (document.hidden) { prevRaf = 0; return; }
+  const dt = prevRaf ? Math.min(100, Math.max(0, ts - prevRaf)) : 16;
+  prevRaf = ts;
+  simNow += dt;
+  logicAcc += dt;
+
   const mode = actionMode();
+  let runLogic = false;
+  while (logicAcc >= 100) {
+    logicAcc -= 100;
+    frame++;
+    runLogic = true;
+  }
+
   const arenaFighters = [];
   for (const p of people.values()) {
     const c = p.el.classList;
+    const spFps = spriteFpsOf(p.char);
+    const spTick = Math.floor((simNow * spFps) / 1000);
     if (c.contains('ko')) {
       if (p.brawl) p.brawl = null;
       c.remove('performing', 'dueling');
       if (p.el.dataset.move) delete p.el.dataset.move;
       clearVfx(p);
-      setPose(p, 'talk');
+      setPose(p, 'ko', spTick);
       setEmote(p, null);
       continue;
     }
     const inArenaBrawl = mode === 'arena' && p.room === 'hall' && !c.contains('walking') && !p.leaving && p.agent.status === 'working';
     if (inArenaBrawl) {
       arenaFighters.push(p);
-      const e = p.leaving ? null : p.state && p.state.emote;
-      setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+      if (runLogic) {
+        const e = p.leaving ? null : p.state && p.state.emote;
+        setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+      }
       continue;
     }
     if (p.brawl) p.brawl = null;
@@ -987,43 +1203,45 @@ setInterval(() => {
     c.toggle('performing', doingAction);
     c.toggle('dueling', dueling);
     if (doingAction) {
-      const seq = dueling ? (combat.side === 'left' ? DUEL_LEFT : DUEL_RIGHT) : PERFORM_SEQ;
-      const phase = combat ? combat.phase : (hashOf(p.agent.id) % PERFORM_TICKS);
-      const step = seq[(frame + phase) % PERFORM_TICKS];
-      setPose(p, step.pose);
+      const spec = vfxSpec(p.char);
+      const phaseMs = (combat ? combat.phase : (hashOf(p.agent.id) % PERFORM_TICKS)) * 100;
+      const step = dueling ? duelStepMs(combat.side, simNow + phaseMs, spec)
+        : performStepMs(simNow + phaseMs, spec);
+      const poseTick = step.strikeElapsed !== undefined ? Math.floor((step.strikeElapsed * spFps) / 1000) : spTick;
+      setPose(p, step.pose, poseTick);
       if (p.el.dataset.move !== step.move) p.el.dataset.move = step.move;
-      const vfx = step.vfxDir ? vfxUrl(p.char) : null;
-      if (vfx) {
+      if (step.vfxDir && spec) {
         if (p.vfxEl.classList.contains('vfx-angled')) {
           p.vfxEl.classList.remove('vfx-angled');
           p.vfxEl.style.transform = '';
         }
-        if (p.vfxSrc !== vfx) {
-          p.vfxSrc = vfx;
-          p.vfxEl.style.backgroundImage = `url("${vfx}")`;
-        }
         p.vfxEl.classList.toggle('vfx-r', step.vfxDir === 'r');
         p.vfxEl.classList.toggle('vfx-l', step.vfxDir === 'l');
-        p.vfxEl.style.backgroundPosition = `${(step.vfxFrame / 7) * 100}% 0`;
-        p.vfxEl.hidden = false;
+        applyVfxFrame(p, spec, step.vfxFrame);
       } else {
         clearVfx(p);
       }
     } else {
       if (p.el.dataset.move) delete p.el.dataset.move;
       clearVfx(p);
-      if (c.contains('walking')) setPose(p, `walk${frame % 8}`);
-      else if (c.contains('sit-desk') || c.contains('sit-hall')) setPose(p, 'back');
-      else if (c.contains('sit-sofa')) setPose(p, 'idle');
-      else if (p.agent.status === 'done') setPose(p, `cheer${Math.floor(frame / 4) % 2}`);
-      else if (p.agent.status === 'working') setPose(p, Math.floor(frame / 10) % 2 ? 'think' : 'talk');
-      else setPose(p, 'idle');
+      if (c.contains('walking')) setPose(p, `walk${frame % 8}`, spTick);
+      else if (c.contains('sit-desk') || c.contains('sit-hall')) setPose(p, 'back', spTick);
+      else if (c.contains('sit-sofa')) setPose(p, 'idle', spTick);
+      else if (p.agent.status === 'done') setPose(p, `cheer${Math.floor(frame / 4) % 2}`, spTick);
+      else if (p.agent.status === 'working') setPose(p, Math.floor(frame / 10) % 2 ? 'think' : 'talk', spTick);
+      else setPose(p, 'idle', spTick);
     }
-    const e = p.leaving ? null : p.state && p.state.emote;
-    setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+    if (runLogic) {
+      const e = p.leaving ? null : p.state && p.state.emote;
+      setEmote(p, e === 'dots' ? `dots${1 + Math.floor(frame / 4) % 3}` : e);
+    }
   }
-  if (arenaFighters.length) stepArenaBrawl(arenaFighters);
-}, 100);
+  if (arenaFighters.length) {
+    if (runLogic) stepArenaBrawlLogic(arenaFighters);
+    stepArenaBrawlVisual(arenaFighters);
+  }
+}
+requestAnimationFrame(tickAnimation);
 
 // =====================================================================
 // UI state
@@ -1034,6 +1252,11 @@ let filterKey = 'all';
 let machineFilter = 'all'; // 'all', 'local' or a machine id
 let activeTab = 'detail';
 let focusRoom = null; // room chosen in the sidebar, shown in the "Phòng" tab
+const HALL_ZOOM_KEY = 'office.hallZoom';
+let hallZoom = false; // zoomed camera focused on the central Hall
+if (!new URLSearchParams(location.search).has('snapshot')) {
+  try { hallZoom = localStorage.getItem(HALL_ZOOM_KEY) === '1'; } catch { hallZoom = false; }
+}
 let sched = schedInfo(); // information room data, refreshed on every render
 let connected = false;   // live SSE connection (the Log tab's "Live" badge)
 let renaming = null;     // id of the coordinator whose rename row is open
@@ -1138,7 +1361,7 @@ function renderMap(agents, lounge, states) {
     const st = states.get(a.id);
     // A new pick (or a pack gone) changes the look in place; the frame clock sets the pose again.
     const ch = charOf(a);
-    if (ch !== p.char) { p.char = ch; p.pose = null; p.vfxSrc = null; setPose(p, 'idle'); }
+    if (ch !== p.char) { p.char = ch; p.pose = null; p.atlasSrc = null; p.atlasFrame = -1; p.vfxSrc = null; setPose(p, 'idle'); }
     p.agent = a;
     p.state = st;
     p.combat = combat.get(a.id) || null;
@@ -1150,9 +1373,12 @@ function renderMap(agents, lounge, states) {
     p.el.classList.toggle('dim', !matchesFilter(a, st));
     const home = inHallFrom(a, agents, lounge.has(a.id));
     p.el.querySelector('.name').textContent = home === null ? shortName(a) : `${deptName(home)}·${shortName(a)}`;
-    p.pillText.textContent = st.short;
-    p.pill.hidden = !st.short && !st.emote;
-    p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''}${isRemote(a) ? ` · ${machineText(a)}` : ''} — ${st.label}`;
+    const showSkill = mode !== 'working' && a.status === 'working' && !st.attn && !a.error && !lounge.has(a.id);
+    const skill = showSkill ? skillNameOf(ch) : null;
+    p.pillText.textContent = skill || st.short;
+    p.pill.classList.toggle('skill-pill', !!skill);
+    p.pill.hidden = !skill && !st.short && !st.emote;
+    p.el.title = `${a.name}${a.model ? ` (${a.model})` : ''}${isRemote(a) ? ` · ${machineText(a)}` : ''} — ${st.label}${skill ? ` · ${skill}` : ''}`;
     const wf = wfActive(a)[0];
     const bar = p.el.querySelector('.wfbar');
     bar.hidden = !wf;
@@ -1173,6 +1399,7 @@ function renderMap(agents, lounge, states) {
         p.brawl = null;
         clearVfx(p);
       }
+      p.pill.classList.remove('skill-pill');
       p.pillText.textContent = '💀 KO';
       p.pill.hidden = false;
       continue;
@@ -1201,6 +1428,7 @@ function renderMap(agents, lounge, states) {
       if (!alreadyKo) {
         p.el.classList.toggle('ko-left', p.el.classList.contains('left'));
         p.el.classList.add('ko');
+        p.pill.classList.remove('skill-pill');
         p.pillText.textContent = '💀 KO';
         p.pill.hidden = false;
       } else {
@@ -1209,6 +1437,7 @@ function renderMap(agents, lounge, states) {
       setTimeout(() => { p.el.remove(); people.delete(id); }, alreadyKo ? 1300 : 3300);
       continue;
     }
+    p.pill.classList.remove('skill-pill');
     p.pill.hidden = false;
     p.pillText.textContent = t('AgentOffice.Map.Goodbye');
     walkPath(p, route(p, 'corridor', DOOR), () => {
@@ -1322,7 +1551,7 @@ function renderSidebar(agents, lounge, states) {
     })),
   ];
   setText($('room-count'), t('AgentOffice.Sidebar.Areas', { n: rooms.length }));
-  const roomSig = JSON.stringify([rooms, focusRoom]);
+  const roomSig = JSON.stringify([rooms, focusRoom, hallZoom]);
   if (roomSig !== roomListSig) {
     roomListSig = roomSig;
     $('room-list').replaceChildren(...rooms.map(r => {
@@ -1332,8 +1561,21 @@ function renderSidebar(agents, lounge, states) {
       li.querySelector('.room-dot').style.background = r.color;
       li.querySelector('.room-name').textContent = r.label;
       li.querySelector('.mono').textContent = `${r.n}/${r.cap}`;
+      if (r.key === 'hall') {
+        const z = document.createElement('button');
+        z.type = 'button';
+        z.className = `mini-btn room-zoom${hallZoom ? ' active' : ''}`;
+        z.textContent = hallZoom ? '⤡' : '⤢';
+        const tip = t(hallZoom ? 'AgentOffice.Map.HallZoomOutTitle' : 'AgentOffice.Map.HallZoomIn');
+        z.title = tip;
+        z.setAttribute('aria-label', tip);
+        z.setAttribute('aria-pressed', String(hallZoom));
+        z.addEventListener('click', e => { e.stopPropagation(); setHallZoom(!hallZoom); });
+        li.appendChild(z);
+      }
       li.addEventListener('click', () => {
         if (r.key === 'info') selectedId = SCHED_ID; // the scheduler is the room's only member
+        if (hallZoom && r.key !== 'hall') setHallZoom(false);
         focusRoom = r.key;
         activeTab = 'room';
         renderAll();
@@ -2479,12 +2721,18 @@ $('search-tabs').addEventListener('click', e => {
 $('search-close').addEventListener('click', () => $('search-dialog').close());
 $('search-dialog').addEventListener('click', e => { if (e.target === $('search-dialog')) $('search-dialog').close(); }); // backdrop
 $('search-dialog').addEventListener('close', () => { clearTimeout(searchTimer); searchSeq++; });
-// "/" jumps to the search box, unless the user is typing somewhere or a dialog is open.
+// "/" jumps to the search box; Escape exits Hall zoom, unless typing or a dialog is open.
 document.addEventListener('keydown', e => {
-  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
   const el = document.activeElement;
   if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
   if (document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape' && hallZoom) {
+    e.preventDefault();
+    setHallZoom(false);
+    return;
+  }
+  if (e.key !== '/') return;
   e.preventDefault();
   $('search-input').focus();
   $('search-input').select();
@@ -2646,14 +2894,44 @@ document.querySelectorAll('.resizer').forEach(h => {
   });
 });
 
+let zoomAnimTimer = null;
+function syncHallZoomUi() {
+  hallZoomMapBtn.hidden = hallZoom;
+  $('hall-zoom-exit').hidden = !hallZoom;
+  $('stage').classList.toggle('hall-zoomed', hallZoom);
+}
+function setHallZoom(on, save = true) {
+  const next = !!on;
+  if (next === hallZoom) return;
+  hallZoom = next;
+  if (save) { try { localStorage.setItem(HALL_ZOOM_KEY, hallZoom ? '1' : '0'); } catch { /* storage off */ } }
+  clearTimeout(zoomAnimTimer);
+  $('stage').classList.add('zooming');
+  syncHallZoomUi();
+  fit();
+  zoomAnimTimer = setTimeout(() => $('stage').classList.remove('zooming'), 300);
+  scheduleRender();
+}
+$('hall-zoom-exit').addEventListener('click', () => setHallZoom(false));
+
 function fit() {
   const c = $('center');
-  const s = Math.max(0.35, Math.min(1.2, (c.clientWidth - 24) / W, (c.clientHeight - 24) / H));
-  $('office').style.transform = `scale(${s})`;
-  $('stage').style.width = `${W * s}px`;
-  $('stage').style.height = `${H * s}px`;
+  const stage = $('stage');
+  const office = $('office');
+  if (hallZoom) {
+    const s = Math.max(0.5, Math.min(2.4, (c.clientWidth - 24) / HALL_VIEW.w, (c.clientHeight - 24) / HALL_VIEW.h));
+    office.style.transform = `scale(${s}) translate(${-HALL_VIEW.x}px, ${-HALL_VIEW.y}px)`;
+    stage.style.width = `${HALL_VIEW.w * s}px`;
+    stage.style.height = `${HALL_VIEW.h * s}px`;
+  } else {
+    const s = Math.max(0.35, Math.min(1.2, (c.clientWidth - 24) / W, (c.clientHeight - 24) / H));
+    office.style.transform = `scale(${s})`;
+    stage.style.width = `${W * s}px`;
+    stage.style.height = `${H * s}px`;
+  }
 }
 window.addEventListener('resize', fit);
+syncHallZoomUi();
 fit();
 
 // ?snapshot renders the state once without a live connection (for headless screenshots).

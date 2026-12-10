@@ -105,6 +105,9 @@ window.OFFICE_LOCALES.vi = {
   'AgentOffice.Map.Scheduler': 'Scheduler',
   'AgentOffice.Map.Goodbye': 'Tạm biệt',
   'AgentOffice.Map.BubbleTitle': 'Bấm để xem phản hồi và chat với {name}',
+  'AgentOffice.Map.HallZoomIn': 'Phóng to hội trường',
+  'AgentOffice.Map.HallZoomOut': '⤡ Thu nhỏ',
+  'AgentOffice.Map.HallZoomOutTitle': 'Thu nhỏ về toàn cảnh sơ đồ (Esc)',
 
   // Information room (intake-scheduler)
   'AgentOffice.Info.Schedule': 'Lịch {n}s',
