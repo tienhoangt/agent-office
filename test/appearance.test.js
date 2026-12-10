@@ -1633,3 +1633,118 @@ test('server: export needs the page token, is JSON and never served raw; an offi
     await stopServer(child);
   }
 });
+
+// ---------- multi-frame VFX (32 frames) and character sprite sheets (30-60 frames) ----------
+test('sanitizeAnim: accepts 32-frame 8x4 VFX and 60-frame 10x6 character sheet with configurable fps, drops invalid fields', () => {
+  const anim = appearance.sanitizeAnim({
+    vfx: { cols: 8, rows: 4, frames: 32, fps: 30 },
+    sprite: {
+      cols: 10, rows: 6, frames: 60, fps: 20,
+      clips: {
+        idle: [0, 5],
+        walk: { start: 6, end: 15 },
+        attack: [16, 47],
+        hit: [48, 51],
+        ko: [52, 55],
+        cheer: [56, 58, 59],
+        back: 59,
+        badClip: [0, 2],
+        __proto__: [0, 1],
+      },
+    },
+  });
+  assert.deepStrictEqual(anim.vfx, { cols: 8, rows: 4, frames: 32, impactFrame: 12, fps: 30 });
+  assert.strictEqual(anim.sprite.cols, 10);
+  assert.strictEqual(anim.sprite.rows, 6);
+  assert.strictEqual(anim.sprite.frames, 60);
+  assert.strictEqual(anim.sprite.fps, 20);
+  assert.deepStrictEqual(anim.sprite.clips.idle, [0, 1, 2, 3, 4, 5]);
+  assert.strictEqual(anim.sprite.clips.walk.length, 10);
+  assert.strictEqual(anim.sprite.clips.attack.length, 32);
+  assert.deepStrictEqual(anim.sprite.clips.cheer, [56, 58, 59]);
+  assert.deepStrictEqual(anim.sprite.clips.back, [59]);
+  assert.strictEqual(anim.sprite.clips.badClip, undefined);
+
+  // Default fps is 10 when omitted or out of range (1..60).
+  const defFps = appearance.sanitizeAnim({
+    vfx: { cols: 8, rows: 4, frames: 32, fps: 120 },
+    sprite: { cols: 8, rows: 8, frames: 60, clips: { idle: [0, 3] } },
+  });
+  assert.strictEqual(defFps.vfx.fps, 10);
+  assert.strictEqual(defFps.sprite.fps, 10);
+
+  assert.strictEqual(appearance.sanitizeAnim({ vfx: { cols: 100, rows: 1 } }), null);
+  assert.strictEqual(appearance.sanitizeAnim({ sprite: { cols: 8, rows: 8, frames: 65, clips: { idle: [0, 1] } } }), null);
+  assert.strictEqual(appearance.sanitizeAnim({ sprite: { cols: 8, rows: 8, frames: 60, clips: { idle: [0, 60] } } }), null);
+});
+
+test('catalog & serve: user character with 60-frame sheet.png + 32-frame vfx.png + anim.json', async () => {
+  const data = mkTmp('office-app-atlas-');
+  const setDir = path.join(data, 'assets', 'characters', 'hd-pack');
+  const heroDir = path.join(setDir, 'hero');
+  const bossDir = path.join(setDir, 'boss');
+
+  // Set-level manifest provides default 8x4 (32-frame @ 20fps) VFX + 10x6 (60-frame @ 20fps) character sheet layout.
+  writeOld(path.join(setDir, 'manifest.json'), JSON.stringify({
+    name: 'HD Pack',
+    skills: { hero: 'Kamehameha', boss: 'Final Flash' },
+    anim: {
+      vfx: { cols: 8, rows: 4, frames: 32, impactFrame: 14, fps: 20 },
+      sprite: { cols: 10, rows: 6, frames: 60, fps: 20, clips: { idle: [0, 5], walk: [6, 17], attack: [18, 49] } },
+    },
+  }));
+  // hero inherits set-level anim and only needs idle.png + sheet.png + vfx.png
+  writeOld(path.join(heroDir, 'idle.png'), makePng({ w: 96, h: 128 }));
+  writeOld(path.join(heroDir, 'sheet.png'), makePng({ w: 1280, h: 960 }));
+  writeOld(path.join(heroDir, 'vfx.png'), makePng({ w: 1024, h: 384 }));
+
+  // boss overrides impactFrame, fps (30fps), skill and adds ko clip via per-character anim.json
+  writeOld(path.join(bossDir, 'idle.png'), makePng({ w: 96, h: 128 }));
+  writeOld(path.join(bossDir, 'sheet.png'), makePng({ w: 1280, h: 960 }));
+  writeOld(path.join(bossDir, 'vfx.png'), makePng({ w: 1024, h: 384 }));
+  writeOld(path.join(bossDir, 'anim.json'), JSON.stringify({
+    skill: 'Hakai',
+    vfx: { cols: 8, rows: 4, frames: 32, impactFrame: 20, fps: 30 },
+    sprite: { cols: 10, rows: 6, frames: 60, fps: 30, clips: { ko: [54, 59] } },
+  }));
+
+  // Character in a separate set without anim.sprite still requires all 4 core poses even if sheet.png exists
+  const rawSetDir = path.join(data, 'assets', 'characters', 'raw-pack');
+  writeOld(path.join(rawSetDir, 'only-sheet', 'idle.png'), makePng({ w: 96, h: 128 }));
+  writeOld(path.join(rawSetDir, 'only-sheet', 'sheet.png'), makePng({ w: 1280, h: 960 }));
+
+  initModule(data);
+  await appearance.rescan();
+
+  const hd = appearance.getCatalog().find(e => e.id === 'hd-pack');
+  assert.strictEqual(hd.valid, true);
+  const hero = hd.characters.find(c => c.id === 'hero');
+  assert.strictEqual(hero.valid, true);
+  assert.strictEqual(hero.sheet.cols, 10);
+  assert.strictEqual(hero.sheet.rows, 6);
+  assert.strictEqual(hero.sheet.frames, 60);
+  assert.strictEqual(hero.sheet.fps, 20);
+  assert.strictEqual(hero.sheet.clips.attack.length, 32);
+  assert.strictEqual(hero.skill, 'Kamehameha');
+  assert.deepStrictEqual(hero.vfxMeta, { cols: 8, rows: 4, frames: 32, impactFrame: 14, fps: 20 });
+  assert.match(hero.sheet.url, /^\/user-assets\/characters\/hd-pack\/hero\/sheet\.png\?v=/);
+  assert.match(hero.vfx, /^\/user-assets\/characters\/hd-pack\/hero\/vfx\.png\?v=/);
+
+  const boss = hd.characters.find(c => c.id === 'boss');
+  assert.strictEqual(boss.valid, true);
+  assert.strictEqual(boss.skill, 'Hakai');
+  assert.strictEqual(boss.vfxMeta.impactFrame, 20);
+  assert.strictEqual(boss.vfxMeta.fps, 30);
+  assert.strictEqual(boss.sheet.fps, 30);
+  assert.deepStrictEqual(boss.sheet.clips.ko, [54, 55, 56, 57, 58, 59]);
+  assert.strictEqual(boss.sheet.clips.attack.length, 32, 'inherited clips are merged');
+
+  const rawSet = appearance.getCatalog().find(e => e.id === 'raw-pack');
+  assert.strictEqual(rawSet.characters[0].valid, false);
+  assert.strictEqual(rawSet.characters[0].reason, 'missing-pose');
+
+  // Atlas PNGs (>512px) serve with HTTP 200; anim.json is never served directly.
+  assert.strictEqual((await callRoute('/user-assets/characters/hd-pack/hero/sheet.png')).status, 200);
+  assert.strictEqual((await callRoute('/user-assets/characters/hd-pack/hero/vfx.png')).status, 200);
+  assert.strictEqual((await callRoute('/user-assets/characters/hd-pack/boss/anim.json')).status, 404);
+});

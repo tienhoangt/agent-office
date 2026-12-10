@@ -1,4 +1,100 @@
 {
   "name": "Little Fighter 2",
-  "license": "AgentOffice (Stitch RGBA)"
+  "license": "AgentOffice (Stitch RGBA)",
+  "anim": {
+    "vfx": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 24,
+      "impactFrame": 12
+    },
+    "sprite": {
+      "cols": 8,
+      "rows": 4,
+      "frames": 32,
+      "fps": 20,
+      "clips": {
+        "idle": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          1,
+          1
+        ],
+        "back": [
+          4,
+          4,
+          5,
+          5
+        ],
+        "walk": [
+          6,
+          21
+        ],
+        "talk": [
+          22
+        ],
+        "think": [
+          24,
+          24,
+          25,
+          25
+        ],
+        "interact": [
+          27
+        ],
+        "attack": [
+          27
+        ],
+        "hit": [
+          22
+        ],
+        "cheer": [
+          28,
+          28,
+          28,
+          28,
+          30,
+          30,
+          30,
+          30
+        ],
+        "ko": [
+          22
+        ]
+      }
+    }
+  },
+  "skills": {
+    "bandit": "Dash Tackle",
+    "bat": "Bat Swarm",
+    "davis": "Dragon Palm",
+    "deep": "Dashing Strafe",
+    "dennis": "Energy Chase",
+    "firen": "Inferno Blaze",
+    "firzen": "Arctic Volcano",
+    "freeze": "Ice Blast",
+    "henry": "Sonata of Death",
+    "hunter": "Rapid Arrow Volley",
+    "jack": "Energy Slash",
+    "john": "Energy Shield Disk",
+    "julian": "Soul Bomb",
+    "justin": "Wolf Blast",
+    "knight": "Holy Slash",
+    "louis": "Thunder Punch",
+    "louisex": "Phoenix Palm",
+    "mark": "Crash Punch",
+    "monk": "Shaolin Palm",
+    "rudolf": "Shuriken Smoke",
+    "sorcerer": "Arcane Bolt",
+    "woody": "Tiger Dash"
+  }
 }
