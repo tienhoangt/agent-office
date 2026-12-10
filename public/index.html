@@ -120,11 +120,31 @@
     <button class="icon-btn" id="cost-refresh" title="Làm mới chi phí (chạy ccusage)" aria-label="Làm mới chi phí" data-i18n-title="AgentOffice.Header.CostRefreshTitle" data-i18n-aria-label="AgentOffice.Header.CostRefresh">↻</button>
     <span class="conn off" id="conn" data-i18n="AgentOffice.Conn.Offline">mất kết nối</span>
     <span class="conn off" id="history-warn" hidden data-i18n="AgentOffice.History.WriteFailed" data-i18n-title="AgentOffice.History.WriteFailedTitle">⚠ Không ghi được lịch sử</span>
+    <button class="btn demo-toggle" id="demo-toggle" type="button" aria-pressed="false" title="Bật/tắt chế độ Demo để thêm nhân vật thử nghiệm trên bản đồ" data-i18n-title="AgentOffice.Demo.ToggleTitle" data-i18n="AgentOffice.Demo.Toggle">🎮 Demo</button>
     <button class="btn primary" id="new-open" type="button" title="Mở một phiên Claude mới trong Windows Terminal" data-i18n-title="AgentOffice.Header.NewSessionTitle" data-i18n="AgentOffice.Header.NewSession">＋ Điều phối agent</button>
     <button class="icon-btn" id="toggle-right" title="Ẩn/hiện chi tiết" aria-label="Ẩn/hiện chi tiết" data-i18n-title="AgentOffice.Header.ToggleDetail" data-i18n-aria-label="AgentOffice.Header.ToggleDetail">◨</button>
   </header>
 
   <div class="setup-banner" id="setup-banner" role="status" hidden><span data-i18n="AgentOffice.Setup.Banner.Text">Chưa setup xong: còn mục bắt buộc chưa đạt.</span> <a href="/settings.html#setup" data-i18n="AgentOffice.Setup.Banner.Link">Mở trang Thiết lập</a></div>
+
+  <div class="demo-bar" id="demo-bar" role="region" aria-label="Chế độ Demo" data-i18n-aria-label="AgentOffice.Demo.Label" hidden>
+    <span class="demo-title" data-i18n="AgentOffice.Demo.Label">Chế độ Demo</span>
+    <span class="mono demo-count" id="demo-count">0/50</span>
+    <select class="demo-select" id="demo-char" aria-label="Chọn nhân vật demo" data-i18n-aria-label="AgentOffice.Demo.CharLabel"></select>
+    <button class="btn primary demo-btn" id="demo-add-1" type="button" data-i18n="AgentOffice.Demo.AddOne">＋ Thêm nhân vật</button>
+    <button class="btn demo-btn" id="demo-add-5" type="button" data-i18n="AgentOffice.Demo.AddFive">＋5</button>
+    <button class="btn demo-btn" id="demo-add-10" type="button" data-i18n="AgentOffice.Demo.AddTen">＋10</button>
+    <button class="btn demo-btn" id="demo-remove-1" type="button" data-i18n="AgentOffice.Demo.RemoveOne">💀 Bớt 1</button>
+    <button class="btn danger demo-btn" id="demo-clear" type="button" data-i18n="AgentOffice.Demo.Clear">✕ Xóa hết</button>
+    <select class="demo-select demo-mode-select" id="demo-mode" aria-label="Chế độ hành động (xem thử)" data-i18n-aria-label="AgentOffice.Demo.ModeLabel">
+      <option value="" data-i18n="AgentOffice.Demo.ModeDefault">Theo thiết lập</option>
+      <option value="working" data-i18n="AgentOffice.Demo.ModeWorking">Làm việc</option>
+      <option value="perform" data-i18n="AgentOffice.Demo.ModePerform">Biểu diễn</option>
+      <option value="sparring" data-i18n="AgentOffice.Demo.ModeSparring">Đấu tập 1v1</option>
+      <option value="arena" data-i18n="AgentOffice.Demo.ModeArena">Đấu trường</option>
+    </select>
+    <button class="icon-btn demo-close" id="demo-close" type="button" title="Đóng thanh Demo" aria-label="Đóng thanh Demo" data-i18n-title="AgentOffice.Demo.Close" data-i18n-aria-label="AgentOffice.Demo.Close">✕</button>
+  </div>
 
   <div class="layout" id="layout">
     <div class="resizer left" data-side="left" title="Kéo để đổi độ rộng, bấm đúp để về mặc định" data-i18n-title="AgentOffice.Layout.Resize"></div>

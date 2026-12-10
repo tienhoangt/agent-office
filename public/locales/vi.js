@@ -109,6 +109,27 @@ window.OFFICE_LOCALES.vi = {
   'AgentOffice.Map.HallZoomOut': '⤡ Thu nhỏ',
   'AgentOffice.Map.HallZoomOutTitle': 'Thu nhỏ về toàn cảnh sơ đồ (Esc)',
 
+  // Client-side Demo mode bar (spawn test characters directly on the map)
+  'AgentOffice.Demo.Toggle': '🎮 Demo',
+  'AgentOffice.Demo.ToggleTitle': 'Bật/tắt chế độ Demo để thêm nhân vật thử nghiệm trên bản đồ',
+  'AgentOffice.Demo.Label': 'Chế độ Demo',
+  'AgentOffice.Demo.Count': '{n}/50 nhân vật',
+  'AgentOffice.Demo.CharLabel': 'Chọn nhân vật demo',
+  'AgentOffice.Demo.RandomChar': 'Nhân vật ngẫu nhiên',
+  'AgentOffice.Demo.AddOne': '＋ Thêm nhân vật',
+  'AgentOffice.Demo.AddFive': '＋5',
+  'AgentOffice.Demo.AddTen': '＋10',
+  'AgentOffice.Demo.RemoveOne': '💀 Bớt 1',
+  'AgentOffice.Demo.Clear': '✕ Xóa hết',
+  'AgentOffice.Demo.ModeLabel': 'Chế độ hành động (xem thử)',
+  'AgentOffice.Demo.ModeDefault': 'Theo thiết lập',
+  'AgentOffice.Demo.ModeWorking': 'Làm việc',
+  'AgentOffice.Demo.ModePerform': 'Biểu diễn',
+  'AgentOffice.Demo.ModeSparring': 'Đấu tập 1v1',
+  'AgentOffice.Demo.ModeArena': 'Đấu trường',
+  'AgentOffice.Demo.Activity': 'Nhân vật Demo',
+  'AgentOffice.Demo.Close': 'Đóng thanh Demo',
+
   // Information room (intake-scheduler)
   'AgentOffice.Info.Schedule': 'Lịch {n}s',
   'AgentOffice.Info.ChannelOk': 'Đang nhận',

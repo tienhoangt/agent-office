@@ -483,6 +483,14 @@ let charPacksSet = null; // id of the set charPacks belongs to
 let packsRev = null;    // appearance.rev the catalog was asked for
 const shownSet = () => (lastAppearance && typeof lastAppearance.characterSet === 'string' ? lastAppearance.characterSet : DEFAULT_SET);
 function charOf(a) {
+  if (a && a.demo) {
+    if (a.demoChar && charEntry(a.demoChar)) return a.demoChar;
+    const pool = charPacks && charPacksSet === shownSet()
+      ? Object.keys(charPacks).filter(id => id !== 'robot' && charEntry(id))
+      : [];
+    if (pool.length) return pool[hashOf(a.id) % pool.length];
+    return SUB_CHARS[hashOf(a.id) % SUB_CHARS.length];
+  }
   const assign = lastAppearance && lastAppearance.assign;
   if (assign && a.id && Object.hasOwn(assign, a.id) && typeof assign[a.id] === 'string') return assign[a.id];
   if (a.kind === 'claude') return COORD_CHARS[hashOf(a.sessionId) % COORD_CHARS.length];
@@ -557,6 +565,7 @@ schedEl.querySelector('.sprite img').src = spriteUrl(schedChar(), 'back');
 function preloadWorn() {
   const worn = new Set(Object.values((lastAppearance && lastAppearance.assign) || {}));
   worn.add(schedChar());
+  for (const a of demoAgents) worn.add(charOf(a));
   const sel = selectedId && (state.agents || []).find(a => a.id === selectedId);
   if (sel) worn.add(charOf(sel));
   for (const ch of worn) {
@@ -597,6 +606,7 @@ function loadPacks(rev) {
     takeThemePacks(r.packs || []);
     for (const p of people.values()) { p.pose = null; p.atlasSrc = null; p.atlasFrame = -1; p.vfxSrc = null; setPose(p, 'idle'); }
     renderCharDialog();
+    renderDemoBar();
     scheduleRender();
   });
 }
@@ -773,7 +783,13 @@ function route(p, toRoom, t) {
 
 // Working action mode from appearance config ('working' | 'perform' | 'sparring' | 'arena').
 const ACTION_MODES = new Set(['working', 'perform', 'sparring', 'arena']);
+let demoMode = false;
+let demoAction = ''; // optional preview override while Demo mode is open
+const demoAgents = [];
+const DEMO_MAX = 50;
+let demoSeq = 0;
 const actionMode = () => {
+  if (demoMode && ACTION_MODES.has(demoAction)) return demoAction;
   const m = lastAppearance && lastAppearance.theme && lastAppearance.theme.action;
   return ACTION_MODES.has(m) ? m : 'working';
 };
@@ -1781,16 +1797,17 @@ function renderDetail(agents, lounge, states) {
   for (const tab of ['detail', 'log', 'timeline', 'room']) $(`tab-${tab}`).hidden = tab !== activeTab;
   if (!isSched && !a) return;
 
-  // Pieces that only exist for Claude sessions are hidden for the scheduler.
+  // Pieces that only exist for Claude sessions are hidden for the scheduler and client-side demo characters.
+  const isDemo = !!(a && a.demo);
   $('d-sched').hidden = !isSched;
   $('d-agent-cards').hidden = isSched;
-  $('session-actions').hidden = isSched;
-  $('action-note').hidden = isSched;
-  $('log-form').hidden = isSched;
-  $('log-note').hidden = isSched;
-  $('log-more').parentElement.hidden = isSched;
-  $('rename-btn').hidden = !a || a.kind !== 'claude'; // subagents cannot be renamed
-  $('char-btn').hidden = !a; // the intake-scheduler is always the robot
+  $('session-actions').hidden = isSched || isDemo;
+  $('action-note').hidden = isSched || isDemo;
+  $('log-form').hidden = isSched || isDemo;
+  $('log-note').hidden = isSched || isDemo;
+  $('log-more').parentElement.hidden = isSched || isDemo;
+  $('rename-btn').hidden = !a || a.kind !== 'claude' || isDemo; // subagents cannot be renamed
+  $('char-btn').hidden = !a || isDemo; // the intake-scheduler is always the robot; demo picks from the Demo bar
   if (renaming && (!a || renaming !== a.id)) renaming = null;
   $('rename-row').hidden = !renaming;
   if (!renaming) $('rename-note').hidden = true;
@@ -1883,11 +1900,11 @@ function renderDetail(agents, lounge, states) {
   $('log-more').disabled = !!(older && (older.loading || older.next === null));
   setText($('log-more-note'), !older ? '' : older.loading ? t('AgentOffice.Common.Loading')
     : older.error ? t('AgentOffice.Log.LoadMoreFailed', { error: older.error }) : older.next === null ? t('AgentOffice.Log.NoMore') : '');
-  renderTimeline(a);
+  renderTimeline(isDemo ? null : a);
   const other = isOtherCli(coord);
   const block = sendBlocked(coord, agents) ? busyText() : null;
-  $('log-form').hidden = other;
-  $('log-send').disabled = !coord || !!block || other;
+  $('log-form').hidden = other || isDemo;
+  $('log-send').disabled = !coord || !!block || other || isDemo;
   setText($('log-note'), other ? t('AgentOffice.Log.OtherCli', { provider: coord.provider })
     : logNote && logNote.until > Date.now() ? logNote.text
     : !coord ? '' : block || (state.inboxEnabled ? sendHint(coord) : t('AgentOffice.Log.ResumeHint')));
@@ -2799,14 +2816,16 @@ function notifyAttention(agents, lounge) {
 setInterval(() => { if (!document.hidden && (state.agents || []).some(a => a.attention)) scheduleRender(); }, 1000);
 
 function renderAll() {
-  const agents = state.agents || [];
+  const realAgents = state.agents || [];
+  const agents = demoAgents.length ? [...realAgents, ...demoAgents] : realAgents;
   sched = schedInfo();
   const lounge = loungeSeats(agents);
   const states = new Map(agents.map(a => [a.id, stateOf(a, lounge.has(a.id))]));
   if (selectedId && selectedId !== SCHED_ID && !agents.some(a => a.id === selectedId)) selectedId = null;
   if (!selectedId && agents.length) selectedId = agents[0].id;
-  notifyAttention(agents, lounge);
+  notifyAttention(realAgents, lounge);
   renderNotifyButton();
+  renderDemoBar();
   renderHeader(agents, states);
   renderSidebar(agents, lounge, states);
   renderMap(agents, lounge, states);
@@ -2849,6 +2868,94 @@ $('attn-filter').addEventListener('click', () => { filterKey = filterKey === 'at
 $('machine-filter').addEventListener('change', e => { machineFilter = e.target.value; e.target.blur(); renderAll(); });
 $('toggle-left').addEventListener('click', () => { $('layout').classList.toggle('no-left'); fit(); });
 $('toggle-right').addEventListener('click', () => { $('layout').classList.toggle('no-right'); fit(); });
+
+// ---------- Client-side Demo mode (spawn / remove test characters on the map) ----------
+const DEMO_TOOLS = ['Bash', 'Grep', 'Edit', 'Read', 'WebSearch'];
+function demoCharPool() {
+  if (!charPacks || charPacksSet !== shownSet()) return [];
+  return Object.keys(charPacks).filter(id => id !== 'robot' && charEntry(id)).sort();
+}
+function freeDemoSeat() {
+  const used = new Set([...(state.agents || []), ...demoAgents].filter(a => a.room === 'hall').map(a => a.seat));
+  for (let s = 0; s < HALL_SEATS; s++) if (!used.has(s)) return s;
+  return demoAgents.length % HALL_SEATS;
+}
+function addDemoCharacters(count) {
+  const picked = $('demo-char').value || '';
+  const pool = demoCharPool();
+  const room = Math.max(0, DEMO_MAX - demoAgents.length);
+  const n = Math.min(count, room);
+  if (!n) return;
+  for (let i = 0; i < n; i++) {
+    demoSeq++;
+    const demoChar = picked || (pool.length ? pool[(demoSeq - 1) % pool.length] : null);
+    const id = `demo-char-${demoSeq}`;
+    const label = demoChar ? `${demoChar}#${demoSeq}` : `Demo#${demoSeq}`;
+    const tool = DEMO_TOOLS[(demoSeq - 1) % DEMO_TOOLS.length];
+    demoAgents.push({
+      id, kind: 'subagent', demo: true, demoChar,
+      sessionId: 'demo-sandbox', sessionKey: 'claude:demo-sandbox', parent: null,
+      name: label, type: demoChar || 'demo', model: 'demo',
+      room: 'hall', seat: freeDemoSeat(), hue: (demoSeq * 47) % 360,
+      status: 'working', tool, activity: t('AgentOffice.Demo.Activity'),
+      activityKey: 'AgentOffice.Demo.Activity', updatedAt: Date.now(),
+    });
+  }
+  preloadWorn();
+  renderAll();
+}
+function removeDemoCharacters(count) {
+  if (!demoAgents.length) return;
+  if (count >= demoAgents.length) demoAgents.length = 0;
+  else demoAgents.splice(demoAgents.length - count, count);
+  renderAll();
+}
+function setDemoMode(on) {
+  demoMode = !!on;
+  if (!demoMode) {
+    demoAction = '';
+    $('demo-mode').value = '';
+  }
+  $('demo-toggle').classList.toggle('active', demoMode);
+  $('demo-toggle').setAttribute('aria-pressed', String(demoMode));
+  $('demo-bar').hidden = !demoMode;
+  renderDemoBar();
+  fit();
+  renderAll();
+}
+function renderDemoBar() {
+  const bar = $('demo-bar');
+  if (!bar) return;
+  const n = demoAgents.length;
+  setText($('demo-count'), t('AgentOffice.Demo.Count', { n }));
+  $('demo-toggle').classList.toggle('active', demoMode || n > 0);
+  $('demo-add-1').disabled = n >= DEMO_MAX;
+  $('demo-add-5').disabled = n >= DEMO_MAX;
+  $('demo-add-10').disabled = n >= DEMO_MAX;
+  $('demo-remove-1').disabled = n === 0;
+  $('demo-clear').disabled = n === 0;
+  const sel = $('demo-char');
+  const pool = demoCharPool();
+  const options = [['', t('AgentOffice.Demo.RandomChar')], ...pool.map(id => {
+    const sk = skillNameOf(id);
+    return [id, sk ? `${id} — ${sk}` : id];
+  })];
+  const sig = JSON.stringify(options);
+  if (sel.dataset.sig !== sig) {
+    const prev = sel.value;
+    sel.dataset.sig = sig;
+    sel.replaceChildren(...options.map(([value, label]) => Object.assign(document.createElement('option'), { value, textContent: label })));
+    sel.value = options.some(([v]) => v === prev) ? prev : '';
+  }
+}
+$('demo-toggle').addEventListener('click', () => setDemoMode(!demoMode));
+$('demo-close').addEventListener('click', () => setDemoMode(false));
+$('demo-add-1').addEventListener('click', () => addDemoCharacters(1));
+$('demo-add-5').addEventListener('click', () => addDemoCharacters(5));
+$('demo-add-10').addEventListener('click', () => addDemoCharacters(10));
+$('demo-remove-1').addEventListener('click', () => removeDemoCharacters(1));
+$('demo-clear').addEventListener('click', () => removeDemoCharacters(Infinity));
+$('demo-mode').addEventListener('change', e => { demoAction = e.target.value; e.target.blur(); renderAll(); });
 
 // Sidebar widths: drag the edge handle, double-click it for the default. Kept per browser.
 const SIDE_W = { left: { def: 216, min: 160, max: 480 }, right: { def: 296, min: 260, max: 760 } };
